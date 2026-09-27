@@ -8,7 +8,12 @@ from pathlib import Path
 from unittest import mock
 
 from doci import config, llm
-from doci.llm import _ensure_chatgpt_codex_home, _ensure_codex_home, _parse_codex_events
+from doci.llm import (
+    _codex_failure_detail,
+    _ensure_chatgpt_codex_home,
+    _ensure_codex_home,
+    _parse_codex_events,
+)
 
 
 def _line(obj: dict) -> str:
@@ -215,12 +220,51 @@ class ParseCodexEventsTest(unittest.TestCase):
         self.assertEqual(fetch_count, 0)
 
 
+class CodexFailureDetailTest(unittest.TestCase):
+    def test_turn_failed_message_is_preferred_over_startup_warnings(self) -> None:
+        stdout = "\n".join(
+            [
+                _line({"type": "thread.started", "thread_id": "t"}),
+                _line(
+                    {
+                        "type": "item.completed",
+                        "item": {"type": "error", "message": "Under-development features enabled"},
+                    }
+                ),
+                _line({"type": "error", "message": "stream error"}),
+                _line({"type": "turn.failed", "error": {"message": "usage limit reached"}}),
+            ]
+        )
+        self.assertEqual(_codex_failure_detail(stdout), "usage limit reached")
+
+    def test_falls_back_to_last_error_event_and_ignores_garbage(self) -> None:
+        stdout = "not json\n" + _line({"type": "error", "message": "boom"})
+        self.assertEqual(_codex_failure_detail(stdout), "boom")
+        self.assertEqual(_codex_failure_detail(""), "")
+
+    def test_run_codex_failure_message_includes_stdout_error(self) -> None:
+        stdout = _line({"type": "turn.failed", "error": {"message": "model not supported"}})
+        failed = subprocess.CompletedProcess([], 1, stdout=stdout, stderr="")
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.object(config, "CODEX_PROVIDER", "minimax"),
+                mock.patch.object(config, "CODEX_HOME", Path(tmp) / "home"),
+                mock.patch.object(config, "MINIMAX_API_KEY", "secret"),
+                mock.patch.object(config, "OUTPUT", Path(tmp)),
+                mock.patch.object(config, "CODEX_REASONING_EFFORT", ""),
+                mock.patch.object(llm.subprocess, "run", return_value=failed),
+            ):
+                with self.assertRaisesRegex(RuntimeError, r"rc=1\): model not supported"):
+                    llm.run_codex("prompt", "MiniMax-M3", min_web_fetches=0)
+
+
 class CodexProviderConfigTest(unittest.TestCase):
     def test_minimax_key_is_read_from_environment_not_written_to_disk(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             codex_home = Path(tmp)
             secret = "test-secret-that-must-not-be-written"
             with (
+                mock.patch.object(config, "CODEX_PROVIDER", "minimax"),
                 mock.patch.object(config, "CODEX_HOME", codex_home),
                 mock.patch.object(config, "MINIMAX_API_KEY", secret),
                 mock.patch.object(
@@ -1073,6 +1117,7 @@ class ChatgptSecretPermissionsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             codex_home = Path(tmp) / "codex-home"
             with (
+                mock.patch.object(config, "CODEX_PROVIDER", "minimax"),
                 mock.patch.object(config, "CODEX_HOME", codex_home),
                 mock.patch.object(config, "MINIMAX_API_KEY", "secret"),
             ):

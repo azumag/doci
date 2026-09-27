@@ -325,6 +325,29 @@ def _parse_codex_events(stdout: str) -> tuple[str, int]:
     return last_message, fetch_count
 
 
+def _codex_failure_detail(stdout: str) -> str:
+    """codex exec --json の失敗理由を stdout の JSONL から取り出す。
+    --json 時は API エラー等が stderr ではなく turn.failed / error イベントとして stdout に
+    出るため、stderr だけを見ると rc=1 の原因が空になる（2026-09-23 に両チャンネルの
+    生成が理由不明のまま全滅した実績あり）。turn.failed を優先し、無ければ最後の error
+    イベントを返す。item.completed 内の type=error は起動時警告なので採用しない。"""
+    last_error = ""
+    for line in stdout.splitlines():
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("type") == "turn.failed":
+            error = ev.get("error")
+            if isinstance(error, dict) and error.get("message"):
+                return str(error["message"])
+        elif ev.get("type") == "error" and ev.get("message"):
+            last_error = str(ev["message"])
+    return last_error
+
+
 _CHATGPT_HOME_LOCK_TIMEOUT_SECONDS = 3600.0
 _CHATGPT_HOME_LOCK_RETRY_SECONDS = 1.0
 
@@ -442,7 +465,8 @@ def _run_codex_once(
         if config.CODEX_PROVIDER == "chatgpt":
             _sync_refreshed_chatgpt_auth(home)
     if proc.returncode != 0:
-        raise RuntimeError(f"codex exec failed (rc={proc.returncode}): {proc.stderr[:500]}")
+        detail = _codex_failure_detail(proc.stdout) or proc.stderr
+        raise RuntimeError(f"codex exec failed (rc={proc.returncode}): {detail[:500]}")
     message, fetch_count = _parse_codex_events(proc.stdout)
     if not message.strip():
         raise RuntimeError(f"codex exec が空の応答を返しました（stdout先頭500字）: {proc.stdout[:500]}")

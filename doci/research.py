@@ -1850,11 +1850,16 @@ def _youtube_video_candidates(
             token_file=spec.publish.youtube.token,
             client_secret_file=spec.publish.youtube.client_secret,
         )
-        enriched = youtube.add_public_transcripts(candidates)
+        transcript_errors: list[str] = []
+        enriched = youtube.add_public_transcripts(candidates, errors=transcript_errors)
         transcript_count = sum(bool(row.get("transcript_excerpt")) for row in enriched)
         _log(
             f"YouTube公開動画候補 {len(enriched)}本 / 公開字幕取得 {transcript_count}本"
         )
+        if transcript_errors:
+            _log(
+                f"公開字幕取得失敗 {len(transcript_errors)}本（例: {transcript_errors[0]}）"
+            )
         return enriched
     except Exception as exc:  # noqa: BLE001 - Web検索へフォールバックできる補助入力
         _log(f"YouTube公開動画候補のAPI取得失敗→Web検索で継続: {str(exc)[:160]}")

@@ -50,10 +50,18 @@ echo $$ > "$LOCK"
 trap 'rm -f "$LOCK"' EXIT
 
 # VOICEVOX(OrbStack) を起動して到達を待つ（最大 ~150s）
+# コンテナは restart=unless-stopped のため、一度明示停止されると orb start だけでは
+# 復帰しない（2026-09-14〜16 に約2日間「VOICEVOX 未到達」で全実行が中止された実績あり）。
+# 途中で1度だけ、停止中の VOICEVOX コンテナの起動を試みる。
+VOICEVOX_CONTAINER="${DOCI_VOICEVOX_CONTAINER:-voicevox-voicevox-engine-1}"
 /usr/local/bin/orb start >> "$LOG" 2>&1
 ok=0
 for i in $(seq 1 30); do
   if curl -s --max-time 3 http://127.0.0.1:50021/version >/dev/null 2>&1; then ok=1; break; fi
+  if [ "$i" = "6" ]; then
+    echo "[$(ts)] VOICEVOX 未応答→コンテナ ${VOICEVOX_CONTAINER} の起動を試行" >> "$LOG"
+    /usr/local/bin/docker start "$VOICEVOX_CONTAINER" >> "$LOG" 2>&1
+  fi
   sleep 5
 done
 if [ "$ok" != "1" ]; then

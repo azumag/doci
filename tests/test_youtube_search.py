@@ -216,6 +216,27 @@ class YouTubeSearchTest(unittest.TestCase):
         self.assertEqual(cached, transcript)
         api.fetch.assert_called_once_with("abc", languages=["ja"])
 
+    def test_add_public_transcripts_reports_failure_reason_without_polluting_rows(
+        self,
+    ) -> None:
+        videos = [{"url": "https://www.youtube.com/watch?v=abc"}]
+        errors: list[str] = []
+        with (
+            mock.patch.object(
+                youtube,
+                "fetch_public_transcript",
+                side_effect=ModuleNotFoundError("No module named 'youtube_transcript_api'"),
+            ),
+            mock.patch.object(youtube.time, "sleep"),
+        ):
+            enriched = youtube.add_public_transcripts(videos, errors=errors)
+
+        self.assertEqual(enriched, videos)
+        self.assertEqual(
+            errors,
+            ["ModuleNotFoundError: No module named 'youtube_transcript_api'"],
+        )
+
     def test_video_details_returns_read_only_performance_fields(self) -> None:
         service = _Service()
         with (
