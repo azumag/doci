@@ -4,6 +4,10 @@
 短尺は縦9:16、180秒超は横16:9へ自動ルーティングする。
 
 - 台本生成・リサーチ・構成プラン・ファクトチェック・図表背景 = **Codex（`CODEX_MODEL` で指定）**。
+  Codexが失敗したら Claude CLI（`CODEX_FALLBACK_CLAUDE_MODEL`、既定 `claude-sonnet-5`）→
+  OpenCode CLI（`CODEX_FALLBACK_OPENCODE_MODEL`、既定 `opencode-go/deepseek-v4.1-flash`）の順に
+  フォールバックする（空で無効化）。OpenCodeはWeb取得できないため、リサーチ・ファクトチェックは
+  Claudeまでしかフォールバックしない。
 - 映像生成 = **Minimax**（画像 `image-01` ＋ 一部 Hailuo 動画）。
 - 音声 = **VOICEVOX**（コーナー別の声）。
 - BGM = インターナショナル ピアノ（PD/CC0版を `channels/ideology/bgm/` に同梱）。
