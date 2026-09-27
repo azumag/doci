@@ -67,6 +67,138 @@ def run_claude(
     return out
 
 
+_CLAUDE_WEB_TOOLS = "WebSearch,WebFetch"
+
+
+def run_claude_restricted(
+    prompt: str,
+    model: str,
+    timeout: int | None,
+    min_web_fetches: int,
+) -> str:
+    """codex失敗時のフォールバック用に claude CLI を制限モードで実行し、本文を返す。
+
+    --restricted でユーザー/プロジェクト設定(フック・許可リスト)を読まず、
+    --strict-mcp-config でMCPも無効化する。Web取得が要る段(min_web_fetches>=1)だけ
+    WebSearch/WebFetch を有効化＋事前許可し(許可しないと print モードでは承認待ちで
+    検索が拒否される。2026-09-28実測)、それ以外はツール無しで実行する。
+    stream-json の tool_use から Web ツール呼び出し数を数え、run_codex と同じく
+    min_web_fetches 未満なら「検索したフリ」として ValueError にする。
+    """
+    tools = _CLAUDE_WEB_TOOLS if min_web_fetches > 0 else ""
+    cmd = [
+        "claude",
+        "-p",
+        "--model",
+        model,
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--restricted",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+        "--tools",
+        tools,
+    ]
+    if tools:
+        cmd += ["--allowedTools", tools]
+    scratch = config.OUTPUT / "claude-scratch"
+    scratch.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        cmd,
+        input=prompt,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        cwd=str(scratch),
+    )
+    result, is_error, fetch_count = _parse_claude_stream(proc.stdout)
+    if proc.returncode != 0 or is_error:
+        raise RuntimeError(
+            f"claude CLI failed (rc={proc.returncode}): "
+            f"{(result or proc.stderr)[:500]}"
+        )
+    if not result.strip():
+        raise RuntimeError("claude CLI が空の応答を返しました")
+    if fetch_count < min_web_fetches:
+        raise ValueError(
+            f"Web取得が確認できません（{fetch_count}件 < {min_web_fetches}件）。"
+            "検索した体裁だけで内部知識のみで回答した疑いがあります。"
+        )
+    return result
+
+
+def _parse_claude_stream(stdout: str) -> tuple[str, bool, int]:
+    """claude -p --output-format stream-json の出力から (result本文, is_error, Webツール呼び出し数)。"""
+    result = ""
+    is_error = False
+    fetch_count = 0
+    for line in stdout.splitlines():
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("type") == "assistant":
+            content = (ev.get("message") or {}).get("content")
+            for block in content if isinstance(content, list) else []:
+                if (
+                    isinstance(block, dict)
+                    and block.get("type") == "tool_use"
+                    and block.get("name") in {"WebSearch", "WebFetch"}
+                ):
+                    fetch_count += 1
+        elif ev.get("type") == "result":
+            result = str(ev.get("result") or "")
+            is_error = bool(ev.get("is_error")) or ev.get("subtype") != "success"
+    return result, is_error, fetch_count
+
+
+def run_codex_with_fallback(
+    prompt: str, timeout: int | None = 600, min_web_fetches: int = 1
+) -> str:
+    """config.CODEX_MODEL で codex を実行し、失敗したら Claude → OpenCode の順に切り替える。
+
+    フォールバック先は config.CODEX_FALLBACK_CLAUDE_MODEL / CODEX_FALLBACK_OPENCODE_MODEL
+    （空なら飛ばす）。OpenCode の doci-write エージェントはツール無効でWeb取得できないため、
+    Web取得必須の段(min_web_fetches>=1)では候補に含めない。全滅時は最後の例外を送出する
+    （ValueError 等の型を保ち、呼び出し側の既存リトライ/劣化継続に乗せる）。
+    """
+    try:
+        return run_codex(
+            prompt, config.CODEX_MODEL, timeout=timeout, min_web_fetches=min_web_fetches
+        )
+    except Exception as exc:  # noqa: BLE001 - 失敗理由を問わず次の経路へ切り替える
+        last_exc = exc
+        _log(f"codex ({config.CODEX_MODEL}) 失敗→フォールバック: {str(exc)[:200]}")
+    fallbacks: list[tuple[str, str]] = []
+    if config.CODEX_FALLBACK_CLAUDE_MODEL:
+        fallbacks.append(("claude", config.CODEX_FALLBACK_CLAUDE_MODEL))
+    if config.CODEX_FALLBACK_OPENCODE_MODEL and min_web_fetches == 0:
+        fallbacks.append(("opencode", config.CODEX_FALLBACK_OPENCODE_MODEL))
+    for backend, model in fallbacks:
+        try:
+            if backend == "claude":
+                text = run_claude_restricted(prompt, model, timeout, min_web_fetches)
+            else:
+                from . import ai_text
+
+                text = ai_text._run_opencode(
+                    prompt,
+                    ai_text._validate_opencode_cli_model(model),
+                    "",
+                    timeout=timeout,
+                )
+        except Exception as exc:  # noqa: BLE001 - 次のフォールバック先へ
+            _log(f"フォールバック {backend} ({model}) 失敗: {str(exc)[:200]}")
+            last_exc = exc
+            continue
+        _log(f"フォールバック {backend} ({model}) で応答を取得")
+        return text
+    raise last_exc
+
+
 _CODEX_CONFIG_TOML = """\
 model = "{model}"
 model_provider = "minimax"

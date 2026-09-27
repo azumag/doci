@@ -119,9 +119,8 @@ def _extract(narration: str, *, backend: str, timeout: int) -> dict:
         raise RuntimeError(f"未対応のバックフィル抽出バックエンドです: {backend}")
     prompt = _EXTRACT_PROMPT.format(narration=narration[:4000])
     if backend == "codex":
-        raw = llm.run_codex(
+        raw = llm.run_codex_with_fallback(
             prompt,
-            config.CODEX_MODEL,
             timeout=timeout,
             min_web_fetches=0,  # 外部Web不要。ネットワーク経路を塞ぐ
         )

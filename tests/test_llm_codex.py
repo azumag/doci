@@ -1158,3 +1158,142 @@ class ChatgptHomeLockTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CodexFallbackTest(unittest.TestCase):
+    def _patch_config(self, **overrides):
+        values = {
+            "CODEX_MODEL": "gpt-6-luna",
+            "CODEX_FALLBACK_CLAUDE_MODEL": "claude-sonnet-5",
+            "CODEX_FALLBACK_OPENCODE_MODEL": "opencode-go/deepseek-v4.1-flash",
+            **overrides,
+        }
+        patches = [mock.patch.object(config, k, v) for k, v in values.items()]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_codex_success_does_not_call_fallbacks(self) -> None:
+        self._patch_config()
+        with (
+            mock.patch.object(llm, "run_codex", return_value="ok") as codex,
+            mock.patch.object(llm, "run_claude_restricted") as claude,
+        ):
+            self.assertEqual(llm.run_codex_with_fallback("p", timeout=5, min_web_fetches=0), "ok")
+        codex.assert_called_once_with("p", "gpt-6-luna", timeout=5, min_web_fetches=0)
+        claude.assert_not_called()
+
+    def test_falls_back_to_claude_then_opencode_in_order(self) -> None:
+        from doci import ai_text
+
+        self._patch_config()
+        with (
+            mock.patch.object(llm, "run_codex", side_effect=RuntimeError("codex down")),
+            mock.patch.object(
+                llm, "run_claude_restricted", side_effect=RuntimeError("claude down")
+            ) as claude,
+            mock.patch.object(ai_text, "_run_opencode", return_value="deepseek") as opencode,
+        ):
+            text = llm.run_codex_with_fallback("p", timeout=5, min_web_fetches=0)
+        self.assertEqual(text, "deepseek")
+        claude.assert_called_once_with("p", "claude-sonnet-5", 5, 0)
+        opencode.assert_called_once_with(
+            "p", "opencode-go/deepseek-v4.1-flash", "", timeout=5
+        )
+
+    def test_claude_success_stops_chain(self) -> None:
+        from doci import ai_text
+
+        self._patch_config()
+        with (
+            mock.patch.object(llm, "run_codex", side_effect=RuntimeError("codex down")),
+            mock.patch.object(llm, "run_claude_restricted", return_value="sonnet"),
+            mock.patch.object(ai_text, "_run_opencode") as opencode,
+        ):
+            self.assertEqual(llm.run_codex_with_fallback("p", min_web_fetches=0), "sonnet")
+        opencode.assert_not_called()
+
+    def test_web_required_call_skips_opencode_and_reraises_last_error(self) -> None:
+        from doci import ai_text
+
+        self._patch_config()
+        with (
+            mock.patch.object(llm, "run_codex", side_effect=RuntimeError("codex down")),
+            mock.patch.object(
+                llm, "run_claude_restricted", side_effect=ValueError("no fetch")
+            ),
+            mock.patch.object(ai_text, "_run_opencode") as opencode,
+        ):
+            with self.assertRaisesRegex(ValueError, "no fetch"):
+                llm.run_codex_with_fallback("p", min_web_fetches=2)
+        opencode.assert_not_called()
+
+    def test_empty_fallback_models_disable_fallback(self) -> None:
+        self._patch_config(CODEX_FALLBACK_CLAUDE_MODEL="", CODEX_FALLBACK_OPENCODE_MODEL="")
+        with (
+            mock.patch.object(llm, "run_codex", side_effect=RuntimeError("codex down")),
+            mock.patch.object(llm, "run_claude_restricted") as claude,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "codex down"):
+                llm.run_codex_with_fallback("p", min_web_fetches=0)
+        claude.assert_not_called()
+
+
+class ClaudeRestrictedTest(unittest.TestCase):
+    def _stream(self, *, tool_names: list[str], result: str, is_error: bool = False) -> str:
+        events = [{"type": "system", "subtype": "init"}]
+        for name in tool_names:
+            events.append(
+                {
+                    "type": "assistant",
+                    "message": {"content": [{"type": "tool_use", "name": name, "input": {}}]},
+                }
+            )
+        events.append(
+            {
+                "type": "result",
+                "subtype": "success",
+                "is_error": is_error,
+                "result": result,
+            }
+        )
+        return "\n".join(_line(e) for e in events)
+
+    def _run(self, stdout: str, *, rc: int = 0, min_web_fetches: int = 0):
+        proc = subprocess.CompletedProcess([], rc, stdout=stdout, stderr="")
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.object(config, "OUTPUT", Path(tmp)),
+                mock.patch.object(llm.subprocess, "run", return_value=proc) as run,
+            ):
+                text = llm.run_claude_restricted("prompt", "claude-sonnet-5", 30, min_web_fetches)
+        return text, run
+
+    def test_no_web_call_disables_all_tools_and_passes_prompt_via_stdin(self) -> None:
+        text, run = self._run(self._stream(tool_names=[], result="本文"))
+        self.assertEqual(text, "本文")
+        cmd = run.call_args.args[0]
+        self.assertIn("--restricted", cmd)
+        self.assertIn("--strict-mcp-config", cmd)
+        self.assertEqual(cmd[cmd.index("--tools") + 1], "")
+        self.assertNotIn("--allowedTools", cmd)
+        self.assertNotIn("prompt", cmd)
+        self.assertEqual(run.call_args.kwargs["input"], "prompt")
+
+    def test_web_call_allows_web_tools_and_counts_fetches(self) -> None:
+        text, run = self._run(
+            self._stream(tool_names=["WebSearch", "WebFetch"], result="調査結果"),
+            min_web_fetches=2,
+        )
+        self.assertEqual(text, "調査結果")
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("--tools") + 1], "WebSearch,WebFetch")
+        self.assertEqual(cmd[cmd.index("--allowedTools") + 1], "WebSearch,WebFetch")
+
+    def test_too_few_web_fetches_is_value_error(self) -> None:
+        with self.assertRaises(ValueError):
+            self._run(self._stream(tool_names=["WebSearch"], result="x"), min_web_fetches=2)
+
+    def test_error_result_raises_runtime_error_with_message(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "rate limited"):
+            self._run(self._stream(tool_names=[], result="rate limited", is_error=True))

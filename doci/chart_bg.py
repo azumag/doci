@@ -62,7 +62,7 @@ def select(spec: dict, theme: str) -> list[dict]:
     if config.CHART_BG_BACKEND == "codex":
         # Web取得は不要なタスクなので fetch ガードは無効化(min_web_fetches=0)。
         # timeout はサンドボックス起動オーバーヘッドを見込む。
-        txt = llm.run_codex(prompt, config.CODEX_MODEL, timeout=180, min_web_fetches=0)
+        txt = llm.run_codex_with_fallback(prompt, timeout=180, min_web_fetches=0)
     elif config.CHART_BG_BACKEND == "opencode_go":
         from . import ai_text
 

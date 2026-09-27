@@ -287,6 +287,13 @@ if FACTCHECK_BACKEND in {"opencode_go", "opencode"}:
 PLAN_BACKEND = get("PLAN_BACKEND", "opencode")
 CODEX_BIN = get("CODEX_BIN", "codex")
 CODEX_MODEL = get("CODEX_MODEL", "MiniMax-M3")
+# codex(CODEX_MODEL)失敗時のフォールバック先（llm.run_codex_with_fallback）。空で無効化。
+# 順序は codex → Claude CLI → OpenCode CLI。OpenCode はツール無効でWeb取得できないため、
+# Web取得必須の段(リサーチ/ファクトチェック)では Claude までしかフォールバックしない。
+CODEX_FALLBACK_CLAUDE_MODEL = get("CODEX_FALLBACK_CLAUDE_MODEL", "claude-sonnet-5")
+CODEX_FALLBACK_OPENCODE_MODEL = get(
+    "CODEX_FALLBACK_OPENCODE_MODEL", "opencode-go/deepseek-v4.1-flash"
+)
 CODEX_MINIMAX_BASE_URL = get("CODEX_MINIMAX_BASE_URL", "https://api.minimax.io/v1")
 # リサーチ/チェックは Web検索＋長尺narrationで時間がかかる。0以下は全バックエンド共通で無制限。
 SCRIPT_LLM_TIMEOUT = get_int("SCRIPT_LLM_TIMEOUT", 600)

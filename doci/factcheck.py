@@ -303,9 +303,8 @@ def _attempt(
     original_narration: str | None = None,
 ) -> dict:
     if backend == "codex":
-        raw = llm.run_codex(
+        raw = llm.run_codex_with_fallback(
             prompt,
-            config.CODEX_MODEL,
             timeout=config.script_llm_timeout(),
             min_web_fetches=1,
         )
