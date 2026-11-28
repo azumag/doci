@@ -1029,7 +1029,7 @@ def recent_titles(
 ) -> list[str]:
     """重複回避プロンプト用に題名だけを返す。
 
-    description まで全件結合するとOpenCode Goゲートウェイが長い入力をHTTP 500にするため、
+    description まで全件結合するとLLMへの入力が過大になり長文で失敗しやすいため、
     題材の重複判定に必要なtitleだけを本文生成へ渡す。cooldown_daysを渡すと、
     件数ではなくcooldown判定と同じ日数窓（既定30日）で絞ってからlimit件に切り詰める。
     """

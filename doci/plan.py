@@ -1,13 +1,13 @@
 """構成プラン段（起承転結＋図表策定; issue #2）。
 
-minimax-M3 が「構成（起承転結）」と「解説に効く図表」を設計し、qwen が本文を執筆する
-二段構え。図表のデータは裏取り事実に基づく正確な値にし、本文側(qwen)は図表を chart_id で
+dsh (DeepSeek Harness) の既定モデルが「構成（起承転結）」と「解説に効く図表」を
+設計し、同じ経路で本文を執筆する。dsh 失敗時は Claude CLI へフォールバックする。
+図表のデータは裏取り事実に基づく正確な値にし、本文側は図表を chart_id で
 配置するだけにして数値の取り違えを防ぐ。
-経路は PLAN_BACKEND で選択（既定 opencode-go 経由、codex で直契約MiniMax APIを利用）。
 """
 from __future__ import annotations
 
-from . import ai_text, config, llm
+from . import llm
 from .channel import CornerSpec
 
 _TYPES = {"bar", "stat", "compare", "timeline", "donut", "line"}
@@ -91,14 +91,11 @@ def make_plan(
     last_err: Exception | None = None
     for _ in range(2):
         try:
-            if config.PLAN_BACKEND == "codex":
-                # Web取得は不要なタスクなので fetch ガードは無効化(min_web_fetches=0)。
-                # プランは chart_bg より出力が大きいため timeout は長めに取る。
-                raw = llm.run_codex(prompt, config.CODEX_MODEL, timeout=240, min_web_fetches=0)
-            elif config.PLAN_MODEL.startswith("opencode-go/"):
-                raw = ai_text._run_opencode_go(prompt, config.PLAN_MODEL)
-            else:
-                raw = ai_text._run_opencode(prompt, config.PLAN_MODEL, "")
+            # Web取得は不要なタスクなので fetch ガードは無効化(min_web_fetches=0)。
+            # プランは chart_bg より出力が大きいため timeout は長めに取る。
+            raw = llm.run_text_with_fallback(
+                prompt, timeout=240, min_web_fetches=0
+            )
             data = llm.extract_json(raw)
             beats = data.get("beats")
             if not isinstance(beats, list) or len(beats) < 3:

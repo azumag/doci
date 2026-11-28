@@ -9,8 +9,6 @@ from doci.admin import security
 class IsSecretTest(unittest.TestCase):
     def test_known_secret_keys(self) -> None:
         for key in (
-            "ANTHROPIC_API_KEY",
-            "OPENCODE_GO_API_KEY",
             "PEXELS_API_KEY",
             "GEMINI_API_KEY",
             "OPENROUTER_API_KEY",
@@ -34,7 +32,6 @@ class IsSecretTest(unittest.TestCase):
             "YOUTUBE_TOKEN_FILE",
             "YOUTUBE_ANALYTICS_TOKEN_FILE",
             "TIKTOK_TOKEN_FILE",
-            "OPENCODE_AUTH_FILE",
         ):
             self.assertFalse(security.is_secret(key), key)
 

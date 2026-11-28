@@ -112,72 +112,6 @@ class SubtitleDisplayTest(unittest.TestCase):
             result["segments"][0]["subtitle_text"], "Appleを使います。"
         )
 
-    def test_factcheck_keeps_display_text_when_audit_is_unchanged(self) -> None:
-        audit = {"changed": False, "issues": []}
-        with (
-            patch.object(config, "FACTCHECK_BACKEND", "opencode_go"),
-            patch.object(factcheck, "_attempt_audit", return_value=audit),
-        ):
-            result = factcheck.verify_and_correct(
-                "アップルを使います。",
-                research={
-                    "facts": [
-                        {
-                            "claim": "確認済み",
-                            "source_url": "https://example.org/source",
-                        }
-                    ]
-                },
-                subtitle_narration="Appleを使います。",
-            )
-
-        self.assertEqual(result["narration"], "アップルを使います。")
-        self.assertEqual(result["subtitle_narration"], "Appleを使います。")
-
-    def test_factcheck_rewrites_both_text_variants(self) -> None:
-        audit = {
-            "changed": True,
-            "issues": [
-                {
-                    "before": "誤り",
-                    "decision": "correct",
-                    "verified_fact": "正しい",
-                    "reason": "一次資料で確認",
-                    "source_url": "https://example.org/source",
-                    "replacement": "正しい",
-                }
-            ],
-        }
-        with (
-            patch.object(config, "FACTCHECK_BACKEND", "opencode_go"),
-            patch.object(factcheck, "_attempt_audit", return_value=audit),
-            patch.object(
-                factcheck,
-                "_attempt_rewrite",
-                return_value=(
-                    "アップルは正しいです。次です。",
-                    "Appleは正しいです。次です。",
-                ),
-            ),
-        ):
-            result = factcheck.verify_and_correct(
-                "アップルは誤りです。次です。",
-                research={
-                    "facts": [
-                        {
-                            "claim": "正しい",
-                            "source_url": "https://example.org/source",
-                        }
-                    ]
-                },
-                subtitle_narration="Appleは誤りです。次です。",
-            )
-
-        self.assertEqual(result["narration"], "アップルは正しいです。次です。")
-        self.assertEqual(
-            result["subtitle_narration"], "Appleは正しいです。次です。"
-        )
-
     def test_subtitle_factcheck_rewrite_rejects_stale_display_claim(self) -> None:
         audit = {
             "before": "誤り",
@@ -218,10 +152,10 @@ class SubtitleDisplayTest(unittest.TestCase):
             '"subtitle_narration":"Appleは間違いです。",'
             '"changed":true,"issues":[]}'
         )
-        with patch.object(llm, "run_codex", return_value=raw):
+        with patch.object(llm, "run_text_with_fallback", return_value=raw):
             result = factcheck._attempt(
                 "prompt",
-                "codex",
+                "dsh",
                 require_subtitle_narration=True,
                 subtitle_narration="Appleは誤りです。",
                 original_narration="アップルは誤りです。",
@@ -236,10 +170,10 @@ class SubtitleDisplayTest(unittest.TestCase):
             '"changed":true,"issues":[{"before":"誤り",'
             '"decision":"correct","replacement":"正しい"}]}'
         )
-        with patch.object(factcheck.llm, "run_codex", return_value=raw):
+        with patch.object(factcheck.llm, "run_text_with_fallback", return_value=raw):
             result = factcheck._attempt(
                 "prompt",
-                "codex",
+                "dsh",
                 require_subtitle_narration=True,
                 subtitle_narration="Appleは誤りです。",
                 original_narration="アップルは誤りです。",
@@ -254,14 +188,16 @@ class SubtitleDisplayTest(unittest.TestCase):
             '"changed":false,"issues":[]}'
         )
         with patch.object(
-            config, "FACTCHECK_BACKEND", "codex"
-        ), patch.object(factcheck.llm, "run_codex", return_value=raw) as run_codex:
+            config, "FACTCHECK_BACKEND", "dsh"
+        ), patch.object(
+            factcheck.llm, "run_text_with_fallback", return_value=raw
+        ) as run_mock:
             result = factcheck.verify_and_correct(
                 "アップルを使います。",
                 subtitle_narration="Appleを使います。",
             )
 
-        prompt = run_codex.call_args.args[0]
+        prompt = run_mock.call_args.args[0]
         self.assertIn('{"narration": "修正後の最終ナレーション全文"', prompt)
         self.assertIn(
             '"subtitle_narration": "同じ修正を反映した画面表示用全文"', prompt

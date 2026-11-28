@@ -1732,9 +1732,14 @@ def fetch_public_transcript(
 
 
 def add_public_transcripts(
-    videos: list[dict[str, str]], *, limit: int = 3
+    videos: list[dict[str, str]],
+    *,
+    limit: int = 3,
+    errors: list[str] | None = None,
 ) -> list[dict[str, str]]:
-    """検索候補の先頭から公開字幕を付加する。字幕なし・取得失敗は候補として残す。"""
+    """検索候補の先頭から公開字幕を付加する。字幕なし・取得失敗は候補として残す。
+    errors を渡すと、再試行後も取得できなかった動画ごとの失敗理由を追記する
+    （候補行はプロンプトへ渡るため、理由は行に混ぜず呼び出し側のログ用に返す）。"""
     enriched: list[dict[str, str]] = []
     for index, video in enumerate(videos):
         item = dict(video)
@@ -1746,9 +1751,11 @@ def add_public_transcripts(
                         item.get("url", ""), max_chars=2500
                     )
                     break
-                except Exception:  # noqa: BLE001 - 字幕なし/地域制限でも候補検索は継続
+                except Exception as exc:  # noqa: BLE001 - 字幕なし/地域制限でも候補検索は継続
                     if attempt == 0:
                         time.sleep(1.0)
+                    elif errors is not None:
+                        errors.append(f"{type(exc).__name__}: {str(exc)[:120]}")
             if transcript:
                 item["transcript_excerpt"] = transcript
         enriched.append(item)

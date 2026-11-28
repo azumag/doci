@@ -8,20 +8,20 @@ PROJ="${0:A:h:h}"
 # 外付けボリューム(/Volumes/satelite=homebrew)のバイナリを「起動」すると背景launchd文脈で
 # dyldが固まる。そこで実行時に使うバイナリは全て内蔵に寄せる:
 #  - ffmpeg/ffprobe: tools/ffbin(静的・内蔵) を最優先
-#  - node: nvm(内蔵) を homebrew より前に。バージョンは固定パス指定だとnvmの
-#    バージョン更新(旧バージョン削除)で無言のPATH欠落を起こす(2026-08-04に
-#    v23.10.0固定指定のままv24.18.0へ更新されてcodexが見つからなくなった実績あり)ため、
+#  - node: nvm(内蔵) を homebrew より前に。dsh はこの node の絶対パス
+#    (DSH_NODE) と bin.js の絶対パス (DSH_JS) で起動する。バージョンを固定パス
+#    指定するとnvmのバージョン更新(旧バージョン削除)で無言のPATH欠落を起こすため、
 #    インストール済みの最新バージョンを都度解決する。解決はPATHサニタイズより前に
 #    行うため、外部コマンド(ls/sort/tail等)は使わずzshのglob修飾子だけで完結させる
 #    （継承PATH経由で外付けボリュームのls/sort/tailを起動してdyldが固まる事態を
 #    避けるため。launchdの既定PATHは/usr/bin等のみで実害はないが、開発者が
 #    homebrew優先PATHの対話シェルから手動実行した場合に備える）。
 #  - python: 下記 .venv-cron(uv管理standalone・内蔵)
-#  - opencode/codex/orb/Chrome は元から内蔵
+#  - orb/Chrome/gh は元から内蔵（LLM は dsh の絶対パス起動と claude CLI で解決）
 # /opt/homebrew(外付け) は最後＝フォールバックのみ（基本使わせない）。
 nvm_node_bins=(/Users/azumag/.nvm/versions/node/*/bin(N/n[-1]))
 NVM_NODE_BIN="${nvm_node_bins[1]}"
-export PATH="$PROJ/tools/ffbin:${NVM_NODE_BIN:-/Users/azumag/.nvm/versions/node/v24.18.0/bin}:/Users/azumag/.local/bin:/Users/azumag/.opencode/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin"
+export PATH="$PROJ/tools/ffbin:${NVM_NODE_BIN:-/Users/azumag/.nvm/versions/node/v24.18.0/bin}:/Users/azumag/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin"
 
 RUN_NAME="default"
 if [ "${1:-}" = "--all-channels" ]; then
@@ -50,10 +50,18 @@ echo $$ > "$LOCK"
 trap 'rm -f "$LOCK"' EXIT
 
 # VOICEVOX(OrbStack) を起動して到達を待つ（最大 ~150s）
+# コンテナは restart=unless-stopped のため、一度明示停止されると orb start だけでは
+# 復帰しない（2026-09-14〜16 に約2日間「VOICEVOX 未到達」で全実行が中止された実績あり）。
+# 途中で1度だけ、停止中の VOICEVOX コンテナの起動を試みる。
+VOICEVOX_CONTAINER="${DOCI_VOICEVOX_CONTAINER:-voicevox-voicevox-engine-1}"
 /usr/local/bin/orb start >> "$LOG" 2>&1
 ok=0
 for i in $(seq 1 30); do
   if curl -s --max-time 3 http://127.0.0.1:50021/version >/dev/null 2>&1; then ok=1; break; fi
+  if [ "$i" = "6" ]; then
+    echo "[$(ts)] VOICEVOX 未応答→コンテナ ${VOICEVOX_CONTAINER} の起動を試行" >> "$LOG"
+    /usr/local/bin/docker start "$VOICEVOX_CONTAINER" >> "$LOG" 2>&1
+  fi
   sleep 5
 done
 if [ "$ok" != "1" ]; then
