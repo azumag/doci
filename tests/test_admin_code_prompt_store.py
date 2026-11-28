@@ -1,4 +1,4 @@
-"""Python内蔵プロンプト定数(11個)の位置特定・レンダリング・検証・保存のテスト。
+"""Python内蔵プロンプト定数の位置特定・レンダリング・検証・保存のテスト。
 
 `ast` の col_offset/end_col_offset は UTF-8バイトオフセットであり文字オフセット
 ではないため、対象の前に日本語などマルチバイト文字がある場合に取り違えると
@@ -18,13 +18,13 @@ from doci.admin import code_prompt_registry as reg, code_prompt_store as store, 
 class RealRegistryRoundTripTest(unittest.TestCase):
     """実ソース(doci/*.py)を対象にした読み取り専用の往復確認。書き込みはしない。"""
 
-    def test_locate_self_verifies_for_all_11_constants(self) -> None:
+    def test_locate_self_verifies_for_all_registered_constants(self) -> None:
         for entry in reg.REGISTRY:
             with self.subTest(entry.id):
                 payload = store.read(entry.id)
                 self.assertTrue(payload["text"])
 
-    def test_noop_render_is_byte_identical_for_all_11_constants(self) -> None:
+    def test_noop_render_is_byte_identical_for_all_registered_constants(self) -> None:
         for entry in reg.REGISTRY:
             with self.subTest(entry.id):
                 r = store.read(entry.id)
@@ -35,7 +35,7 @@ class RealRegistryRoundTripTest(unittest.TestCase):
                 new_data = data[: located.start] + literal.encode("utf-8") + data[located.end :]
                 self.assertEqual(new_data.decode("utf-8"), source, entry.id)
 
-    def test_all_11_constants_validate_cleanly(self) -> None:
+    def test_all_registered_constants_validate_cleanly(self) -> None:
         for entry in reg.REGISTRY:
             with self.subTest(entry.id):
                 r = store.read(entry.id)

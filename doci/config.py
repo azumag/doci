@@ -11,22 +11,6 @@ ASSETS = ROOT / "assets"
 BGM_DIR = ROOT / "channels" / "ideology" / "bgm"  # 後方互換の既定BGM
 CONFIG_DIR = ROOT / "config"
 OUTPUT = ROOT / "output"
-# codex CLI 用の隔離ホーム。ユーザーの ~/.codex には一切触れない(ChatGPTログイン破壊事故を避けるため)。
-CODEX_HOME = ROOT / ".codex-doci"
-# CODEX_PROVIDER=chatgpt 用の隔離ホーム。実 ~/.codex の auth.json だけをコピーして使う
-# （プロジェクト一覧・MCP設定等の個人情報はコピーしない。露出面をトークン1件に絞る）。
-CODEX_CHATGPT_HOME = ROOT / ".codex-doci-chatgpt"
-# コピー元の実 ~/.codex。codex CLI 自身の解決規則(環境変数優先)に合わせる。
-CODEX_REAL_HOME = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-# 実行直前の実 auth.json の退避先。account_id一致検証だけでは、サンドボックス内で
-# コマンドを実行できる攻撃者が同一account_idを保ったままトークン値だけを壊す
-# 攻撃までは防げないため、書き戻しで万一実ログインが壊れても手動復旧できるよう
-# 直前の正常な状態を残しておく。
-CODEX_CHATGPT_AUTH_BACKUP = ROOT / ".codex-doci-chatgpt-backup" / "auth.json"
-# CODEX_CHATGPT_HOME(固定パス)への同時アクセスを直列化するロックファイル。
-# 複数チャンネルのcronジョブが並行してCODEX_PROVIDER=chatgptを使うと、後発
-# プロセスのホーム再構築(rmtree)が先行プロセスの実行中ホームを破壊しうるため。
-CODEX_CHATGPT_HOME_LOCK = ROOT / ".codex-doci-chatgpt.lock"
 
 
 def _load_dotenv(path: Path) -> None:
@@ -73,228 +57,102 @@ def get_bool(key: str, default: bool = False) -> bool:
     return v.strip().lower() in ("1", "true", "yes", "on")
 
 
-def legacy_claude_model(model: str) -> str:
-    """明示されたClaude旧経路にだけClaude互換モデル名を渡す。"""
-    if model.startswith(("claude-", "anthropic/")):
-        return model
-    return LEGACY_CLAUDE_MODEL
-
-
-def legacy_claude_research_model(model: str) -> str:
-    """明示されたClaudeリサーチ段に、従来の互換モデル名を渡す。"""
-    if model.startswith(("claude-", "anthropic/")):
-        return model
-    return LEGACY_CLAUDE_RESEARCH_MODEL
-
-
-def legacy_claude_factcheck_model(model: str) -> str:
-    """明示されたClaudeファクトチェック段に、従来の互換モデル名を渡す。"""
-    if model.startswith(("claude-", "anthropic/")):
-        return model
-    return LEGACY_CLAUDE_FACTCHECK_MODEL
-
-
 # --- text ---
-OPENCODE_GO_DEFAULT_MODEL = "opencode-go/qwen3.7-plus"
-OPENCODE_GO_REASONING_MODEL = "opencode-go/minimax-m3"
-# Claudeは明示された旧経路だけで使う。TEXT_MODEL等の既定値がOpenCode Goモデルでも、
-# 旧経路を明示した利用者がモデル名を設定し忘れた場合に不正なモデル名を渡さない。
-LEGACY_CLAUDE_MODEL = get("CLAUDE_MODEL", "claude-opus-4-8")
-# 旧Claudeの補助段は段ごとの従来既定を維持し、既定OpenCode Goモデルを
-# 本文用モデルへ暗黙に丸めて品質やコストを変えない。
-LEGACY_CLAUDE_RESEARCH_MODEL = get("CLAUDE_RESEARCH_MODEL", "claude-sonnet-4-6")
-LEGACY_CLAUDE_FACTCHECK_MODEL = get(
-    "CLAUDE_FACTCHECK_MODEL", LEGACY_CLAUDE_MODEL
+# 本文・リサーチ・ファクトチェック・構成プラン・図表背景は dsh (DeepSeek Harness)
+# の既定モデル (deepseek-v4.1-flash) を使う。モデル名を doci 側から指定しない。
+# launchd の PATH では shebang (#!/usr/bin/env node) が解決できない恐れがあるため、
+# node と dsh の bin.js は絶対パスで起動する。既定の node が無い場合だけ
+# PATH の node にフォールバックする（llm.run_dsh 参照）。
+DSH_NODE = get(
+    "DSH_NODE", "/Users/azumag/.nvm/versions/node/v24.22.1/bin/node"
 )
-# 運用の既定経路はCodex（CODEX_PROVIDER/CODEX_MODEL で接続先を選ぶ）。
-# OpenCode系・Claudeは明示的に選んだ旧経路以外では呼ばない。
-TEXT_BACKEND = get("TEXT_BACKEND", "codex")
-TEXT_MODEL = get("TEXT_MODEL", OPENCODE_GO_DEFAULT_MODEL)
-# 旧設定との互換性のため値は残すが、本文生成の自動フォールバックには使わない。
-FALLBACK_TEXT_MODEL = get("FALLBACK_TEXT_MODEL", "")
-OPENCODE_AGENT = get("OPENCODE_AGENT", "")
-# provider/model 形式（例: opencode-go/minimax-m3）。指定時は --agent より優先。
-OPENCODE_MODEL = get("OPENCODE_MODEL", "")
-# 本文生成だけOpenCode CLIを外し、OpenCode GoのAnthropic互換APIへ直接接続する設定。
-# APIキーは環境変数を優先し、未指定なら既存のOpenCode認証ストアから読む。
-OPENCODE_GO_API_KEY = get("OPENCODE_GO_API_KEY", "")
-OPENCODE_AUTH_FILE = get(
-    "OPENCODE_AUTH_FILE", str(Path.home() / ".local" / "share" / "opencode" / "auth.json")
+DSH_JS = get(
+    "DSH_JS",
+    "/Users/azumag/.local/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js",
 )
-OPENCODE_GO_BASE_URL = get("OPENCODE_GO_BASE_URL", "https://opencode.ai/zen/go/v1").rstrip("/")
-OPENCODE_GO_MAX_TOKENS = get_int("OPENCODE_GO_MAX_TOKENS", 65536)
+# dsh 1回の実行上限（秒）。0以下でも llm.run_dsh が既定900秒へ戻す。
+DSH_TIMEOUT = get_int("DSH_TIMEOUT", 900)
+# dsh 失敗時にだけ使う Claude CLI のモデル。空ならフォールバックしない。
+DSH_FALLBACK_CLAUDE_MODEL = get("DSH_FALLBACK_CLAUDE_MODEL", "haiku")
+
+TEXT_BACKEND = get("TEXT_BACKEND", "dsh")
+_SUPPORTED_TEXT_BACKENDS = frozenset({"dsh", "claude"})
+# 廃止済みの旧値。黙って dsh/claude へ読み替えず、起動時に明示的に失敗させる。
+_RETIRED_TEXT_BACKENDS = frozenset(
+    {"codex", "opencode", "opencode_go", "anthropic", "claude_cli"}
+)
+
+
+def _validate_text_backend(value: str) -> None:
+    """TEXT_BACKEND の許容値を検証する（副作用なし・単体テスト可能）。"""
+    if value in _SUPPORTED_TEXT_BACKENDS:
+        return
+    if value.replace("-", "_") in _RETIRED_TEXT_BACKENDS:
+        raise ValueError(
+            f"TEXT_BACKEND={value} は廃止された値です。"
+            "dsh か claude を指定してください"
+        )
+    raise ValueError(
+        f"未対応の TEXT_BACKEND です: {value}"
+        f"（対応値: {', '.join(sorted(_SUPPORTED_TEXT_BACKENDS))}）"
+    )
+
 
 # --- 台本品質: 前段リサーチ＋後段ファクトチェック (issue #6) ---
-# SCRIPT_RESEARCH: 下書き前に OpenCode Goで題材を選び参考資料を整理した
+# SCRIPT_RESEARCH: 下書き前に dsh/claude で題材を選び参考資料を整理した
 #   「参考事実」を作り、下書きに具体を織り込ませる。SCRIPT_FACTCHECK: 下書き後に
 #   同じ経路で事実主張を検証し narration を自動修正する。いずれも既定OFF。
 SCRIPT_RESEARCH = get_bool("SCRIPT_RESEARCH", False)
 SCRIPT_FACTCHECK = get_bool("SCRIPT_FACTCHECK", False)
 # FACTCHECK単独でも従来どおり検証資料を取得するが、明示的に無効化できる。
 SCRIPT_FACTCHECK_RESEARCH = get_bool("SCRIPT_FACTCHECK_RESEARCH", True)
-# 資料0件のファクトチェックを実行失敗として扱う場合だけ明示的に有効化する。
-SCRIPT_FACTCHECK_REQUIRE_SOURCES = get_bool("SCRIPT_FACTCHECK_REQUIRE_SOURCES", False)
-# OpenCode系の監査段・書き換え段のいずれかがSCRIPT_FACTCHECK_RETRIES回
-# すべて失敗した場合、既定は原文維持で続行する。恒常的な失敗（モデル誤設定・
-# API障害等）を見逃さず実行失敗として気付きたい運用でだけ明示的に有効化する。
-SCRIPT_FACTCHECK_REQUIRE_AUDIT = get_bool("SCRIPT_FACTCHECK_REQUIRE_AUDIT", False)
-RESEARCH_MODEL = get("RESEARCH_MODEL", OPENCODE_GO_REASONING_MODEL)
-FACTCHECK_MODEL = get("FACTCHECK_MODEL", OPENCODE_GO_REASONING_MODEL)
-FACTCHECK_REWRITE_MODEL = get(
-    "FACTCHECK_REWRITE_MODEL", OPENCODE_GO_DEFAULT_MODEL
-)
-_RESEARCH_MODEL_EXPLICIT = bool(get("RESEARCH_MODEL"))
-_FACTCHECK_MODEL_EXPLICIT = bool(get("FACTCHECK_MODEL"))
-_FACTCHECK_REWRITE_MODEL_EXPLICIT = bool(get("FACTCHECK_REWRITE_MODEL"))
-# リサーチ・検証・図表背景はCodexを既定にする。opencode系・claudeは明示指定した
-# 場合だけ使える後方互換経路。補助段の設定を省略した既存ユーザーが
-# TEXT_BACKEND=opencode/opencode_go/anthropic/claude_cli を明示している場合だけ、
-# その互換経路へ追随させ、それ以外はCodexへ戻る（Claudeへ暗黙に戻らない）。
+_SUPPORTED_PIPELINE_BACKENDS = frozenset({"dsh", "claude"})
+_RETIRED_PIPELINE_BACKENDS = frozenset({"codex", "opencode", "opencode_go"})
+
+
 def _default_aux_backend() -> str:
-    if TEXT_BACKEND in {"anthropic", "claude_cli"}:
-        return "claude"
-    if TEXT_BACKEND == "codex":
-        return "codex"
-    if TEXT_BACKEND == "opencode":
-        return "opencode"
-    if TEXT_BACKEND == "opencode_go":
-        return "opencode_go"
-    return "codex"
+    """TEXT_BACKEND 未指定時の補助段の既定値を返す（副作用なし）。"""
+    return "claude" if TEXT_BACKEND == "claude" else "dsh"
 
 
 _AUX_BACKEND_DEFAULT = _default_aux_backend()
 RESEARCH_BACKEND = get("RESEARCH_BACKEND", _AUX_BACKEND_DEFAULT)
 FACTCHECK_BACKEND = get("FACTCHECK_BACKEND", _AUX_BACKEND_DEFAULT)
 CHART_BG_BACKEND = get("CHART_BG_BACKEND", _AUX_BACKEND_DEFAULT)
-_RESEARCH_BACKEND_EXPLICIT = bool(get("RESEARCH_BACKEND"))
-_FACTCHECK_BACKEND_EXPLICIT = bool(get("FACTCHECK_BACKEND"))
 
-# codex バックエンドの接続先。minimax(既定・隔離ホームでMiniMax API鍵を使う) |
-# chatgpt(実 ~/.codex の auth.json だけをコピーした隔離ホームで実ChatGPT認証を使い、
-# 実OpenAIモデルを呼ぶ)。いずれも ~/.codex の設定ファイルは一切書き換えない（読むだけ）。
-CODEX_PROVIDER = get("CODEX_PROVIDER", "minimax")
-# codex実行時の reasoning effort の明示指定。空なら未指定（モデル/ユーザー既定に任せる）。
-CODEX_REASONING_EFFORT = get("CODEX_REASONING_EFFORT", "")
-# CODEX_PROVIDER=chatgpt で Web取得必須(min_web_fetches>=1、research/factcheck等)の
-# 呼び出しを許可するか。既定false: 外部Webページの内容をプロンプトへ取り込む段は、
-# プロンプトインジェクション経由で実ChatGPT認証(auth.json)をネットワーク送信されうる
-# ため既定で拒否する。MiniMax鍵と違い実アカウント認証は失効・再発行が容易でなく、
-# リスクを理解した上で使う場合だけ明示的に有効化させる。
-CODEX_CHATGPT_ALLOW_UNTRUSTED_WEB = get_bool(
-    "CODEX_CHATGPT_ALLOW_UNTRUSTED_WEB", False
-)
-_SUPPORTED_CODEX_PROVIDERS = frozenset({"minimax", "chatgpt"})
-_SUPPORTED_CODEX_REASONING_EFFORTS = frozenset(
-    {"low", "medium", "high", "xhigh", "ultra", "max"}
-)
 
-_SUPPORTED_PIPELINE_BACKENDS = frozenset({"codex", "opencode", "opencode_go", "claude"})
-# TEXT_BACKENDは補助段と値の語彙が異なる（claude系は claude_cli/anthropic の2択）。
-_SUPPORTED_TEXT_BACKENDS = frozenset(
-    {"codex", "opencode", "opencode_go", "claude_cli", "anthropic"}
-)
+def _validate_pipeline_backend(name: str, value: str) -> None:
+    """補助段バックエンドの許容値を検証する（副作用なし・単体テスト可能）。"""
+    if value in _SUPPORTED_PIPELINE_BACKENDS:
+        return
+    if value.replace("-", "_") in _RETIRED_PIPELINE_BACKENDS:
+        raise ValueError(
+            f"{name}={value} は廃止された値です。dsh か claude を指定してください"
+        )
+    raise ValueError(
+        f"未対応のバックエンド設定です: {name}={value}"
+        f"（対応値: {', '.join(sorted(_SUPPORTED_PIPELINE_BACKENDS))}）"
+    )
 
 
 def validate_pipeline_backends() -> None:
     """日次処理の途中でなく設定読込時にバックエンド値を検証する。"""
-    invalid = {
-        name: value
-        for name, value in {
-            "RESEARCH_BACKEND": RESEARCH_BACKEND,
-            "FACTCHECK_BACKEND": FACTCHECK_BACKEND,
-            "CHART_BG_BACKEND": CHART_BG_BACKEND,
-        }.items()
-        if value not in _SUPPORTED_PIPELINE_BACKENDS
-    }
-    if invalid:
-        details = ", ".join(f"{name}={value}" for name, value in invalid.items())
-        raise ValueError(f"未対応のバックエンド設定です: {details}")
-    if TEXT_BACKEND not in _SUPPORTED_TEXT_BACKENDS:
-        raise ValueError(f"未対応の TEXT_BACKEND です: {TEXT_BACKEND}")
-    if CODEX_PROVIDER not in _SUPPORTED_CODEX_PROVIDERS:
-        raise ValueError(
-            f"未対応の CODEX_PROVIDER です: {CODEX_PROVIDER}"
-            f"（対応値: {', '.join(sorted(_SUPPORTED_CODEX_PROVIDERS))}）"
-        )
-    if (
-        CODEX_REASONING_EFFORT
-        and CODEX_REASONING_EFFORT not in _SUPPORTED_CODEX_REASONING_EFFORTS
-    ):
-        raise ValueError(
-            f"未対応の CODEX_REASONING_EFFORT です: {CODEX_REASONING_EFFORT}"
-            f"（対応値: {', '.join(sorted(_SUPPORTED_CODEX_REASONING_EFFORTS))} または空文字）"
-        )
-    if (
-        CODEX_PROVIDER == "chatgpt"
-        and not CODEX_CHATGPT_ALLOW_UNTRUSTED_WEB
-        and (RESEARCH_BACKEND == "codex" or FACTCHECK_BACKEND == "codex")
-    ):
-        raise ValueError(
-            "CODEX_PROVIDER=chatgpt で RESEARCH_BACKEND または FACTCHECK_BACKEND を"
-            " codex にする場合は CODEX_CHATGPT_ALLOW_UNTRUSTED_WEB=1 の明示指定が"
-            "必須です（外部Webページの内容を取り込むプロンプトインジェクションで"
-            "実ChatGPT認証が外部送信されるリスクを理解した上で使う場合のみ）"
-        )
+    _validate_text_backend(TEXT_BACKEND)
+    for name, value in {
+        "RESEARCH_BACKEND": RESEARCH_BACKEND,
+        "FACTCHECK_BACKEND": FACTCHECK_BACKEND,
+        "CHART_BG_BACKEND": CHART_BG_BACKEND,
+    }.items():
+        _validate_pipeline_backend(name, value)
 
 
 validate_pipeline_backends()
 
-
-def _migrate_implicit_opencode_model(
-    model: str, backend: str, backend_explicit: bool
-) -> str:
-    """旧Claudeモデルを、暗黙のOpenCode補助経路だけ安全に移行する。
-
-    明示的に選ばれたバックエンドの不整合は ``ai_text`` 側で fail-closed にする。
-    一方、旧 .env に残った Claude 補助モデルを、バックエンド未指定の新既定値で
-    恒久的に無効化しないため、暗黙の補助段だけQwen既定へ移行する。
-    """
-    if (
-        backend in {"opencode_go", "opencode"}
-        and not backend_explicit
-        and model.startswith(("claude-", "anthropic/"))
-    ):
-        return OPENCODE_GO_DEFAULT_MODEL
-    return model
-
-
-# 既存 .env に残る Claude の本文モデルは、OPENCODE_MODEL が空なら新しい
-# 既定経路へ移行する。provider-qualified な別モデルなど明示的な不整合は
-# _opencode_go_model() で停止し、意図しないモデル実行を防ぐ。
-if (
-    TEXT_BACKEND in {"opencode_go", "opencode"}
-    and not OPENCODE_MODEL
-    and not OPENCODE_AGENT
-):
-    TEXT_MODEL = _migrate_implicit_opencode_model(
-        TEXT_MODEL, TEXT_BACKEND, False
-    )
-if RESEARCH_BACKEND in {"opencode_go", "opencode"}:
-    RESEARCH_MODEL = _migrate_implicit_opencode_model(
-        RESEARCH_MODEL, RESEARCH_BACKEND, _RESEARCH_BACKEND_EXPLICIT
-    )
-if FACTCHECK_BACKEND in {"opencode_go", "opencode"}:
-    FACTCHECK_MODEL = _migrate_implicit_opencode_model(
-        FACTCHECK_MODEL, FACTCHECK_BACKEND, _FACTCHECK_BACKEND_EXPLICIT
-    )
-    FACTCHECK_REWRITE_MODEL = _migrate_implicit_opencode_model(
-        FACTCHECK_REWRITE_MODEL,
-        FACTCHECK_BACKEND,
-        _FACTCHECK_BACKEND_EXPLICIT or _FACTCHECK_REWRITE_MODEL_EXPLICIT,
-    )
-# 構成プラン(plan.make_plan)のバックエンド。値は opencode | codex。直契約MiniMaxを
-# opencode-goゲートウェイ経由でなく codex exec 経由で使えるようにする。
-PLAN_BACKEND = get("PLAN_BACKEND", "opencode")
-CODEX_BIN = get("CODEX_BIN", "codex")
-CODEX_MODEL = get("CODEX_MODEL", "MiniMax-M3")
-CODEX_MINIMAX_BASE_URL = get("CODEX_MINIMAX_BASE_URL", "https://api.minimax.io/v1")
-# リサーチ/チェックは Web検索＋長尺narrationで時間がかかる。0以下は全バックエンド共通で無制限。
+# リサーチ/チェックは Web検索＋長尺narrationで時間がかかる。0以下は無制限。
 SCRIPT_LLM_TIMEOUT = get_int("SCRIPT_LLM_TIMEOUT", 600)
-# 執筆(opencode/qwen 等)各試行の上限。0は各試行を明示的に無制限にするモード
-# （OpenCode Goの無音は下記idle上限で切る）。下書き全体の上限は別設定で持つ。
+# 執筆(dsh/claude)各試行の上限。0は各試行を明示的に無制限にするモード。
+# 下書き全体の上限は別設定で持つ。
 WRITE_LLM_TIMEOUT = get_int("WRITE_LLM_TIMEOUT", 900)
-# 全体上限を無効にしても、無音の接続を無限に保持しないためのソケット待機上限。
-WRITE_LLM_IDLE_TIMEOUT = get_int("WRITE_LLM_IDLE_TIMEOUT", 300)
 
 
 def script_llm_timeout() -> int | None:
@@ -314,19 +172,10 @@ def script_research_timeout() -> int | None:
     return per_attempt * max(1, SCRIPT_RESEARCH_RETRIES)
 
 
-def script_factcheck_timeout() -> int | None:
-    """監査と文章修正を合わせた総待機上限を返す。"""
-    return (
-        SCRIPT_FACTCHECK_TOTAL_TIMEOUT
-        if SCRIPT_FACTCHECK_TOTAL_TIMEOUT > 0
-        else None
-    )
-
-
-# 下書きの再生成回数。minimax 等は稀に不完全JSONを返すため複数回試す。
+# 下書きの再生成回数。JSON出力が稀に不完全になるため複数回試す。
 SCRIPT_DRAFT_RETRIES = get_int("SCRIPT_DRAFT_RETRIES", 3)
 # 下書き再試行を含む執筆段全体の予算。個別試行の残り時間をこの上限で絞り、
-# Claudeフォールバックなしでも複数コーナーを長時間占有し続けないようにする。
+# backend不調時に複数コーナーを長時間占有し続けないようにする。
 SCRIPT_DRAFT_TOTAL_TIMEOUT = get_int(
     "SCRIPT_DRAFT_TOTAL_TIMEOUT", 2700
 )
@@ -368,15 +217,10 @@ PERFORMANCE_REPORT_MIN_INTERVAL_HOURS = get_int(
 PERFORMANCE_EXPERIMENT_MAX_AGE_DAYS = get_int(
     "PERFORMANCE_EXPERIMENT_MAX_AGE_DAYS", 30
 )
-# ファクトチェックの再試行回数。MiniMax等が長い日本語JSONのエスケープを崩すことがあるため再試行する。
+# ファクトチェックの再試行回数。長い日本語JSONのエスケープが崩れることがあるため再試行する。
 SCRIPT_FACTCHECK_RETRIES = get_int("SCRIPT_FACTCHECK_RETRIES", 2)
-# MiniMax監査とQwen文章修正の全試行を合わせた総時間上限。0は無制限。
-SCRIPT_FACTCHECK_TOTAL_TIMEOUT = get_int(
-    "SCRIPT_FACTCHECK_TOTAL_TIMEOUT", 900
-)
-# --- 構成プラン: 起承転結＋図表策定（issue #2）。minimax が設計し qwen が執筆 ---
+# --- 構成プラン: 起承転結＋図表策定（issue #2）。dsh/claude が設計する ---
 SCRIPT_PLAN = get_bool("SCRIPT_PLAN", True)
-PLAN_MODEL = get("PLAN_MODEL", "opencode-go/minimax-m3")
 # research無しコーナー(ideology等)向け: plan.topic(起承転結の実質テーマ)でcooldown照合し、
 # 重複時にavoidリストへ積んで再設計させる、初回を含めた総試行回数の上限
 # (「再設計の回数」ではない。既定3=初回1回+重複時の再設計最大2回)。タイトルの言い換えでは

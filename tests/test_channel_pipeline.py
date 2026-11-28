@@ -320,7 +320,7 @@ factcheck = false
         self.assertEqual(script["_speaker"], 41)
         self.assertEqual(guarded_topics, ["Title Description"])
 
-    def test_generate_does_not_fallback_to_claude_after_primary_failure(self) -> None:
+    def test_generate_does_not_call_claude_directly_after_primary_failure(self) -> None:
         spec = self._make_spec(
             "alpha",
             pipeline="""\
@@ -331,19 +331,17 @@ factcheck = false
 """,
         )
         with (
-            patch.object(config, "TEXT_BACKEND", "opencode_go"),
+            patch.object(config, "TEXT_BACKEND", "dsh"),
             patch.object(config, "SCRIPT_DRAFT_RETRIES", 1),
             patch.object(config, "WRITE_LLM_TIMEOUT", 900),
             patch.object(config, "SCRIPT_DRAFT_TOTAL_TIMEOUT", 2700),
             patch.object(
                 ai_text, "_dispatch", side_effect=RuntimeError("backend unavailable")
             ) as dispatch_mock,
-            patch.object(ai_text, "_run_claude_cli") as claude_mock,
         ):
             with self.assertRaisesRegex(RuntimeError, "執筆が規定回数で揃いませんでした"):
                 ai_text.generate(spec, spec.corners["a"], "2026-07-26", [])
 
-        claude_mock.assert_not_called()
         self.assertLessEqual(dispatch_mock.call_args.kwargs["timeout"], 900)
 
     def test_publication_timing_research_violation_does_not_fallback_to_draft(
@@ -391,7 +389,7 @@ factcheck = false
             "unsafe publication timing factcheck research"
         )
         with (
-            patch.object(config, "FACTCHECK_BACKEND", "opencode_go"),
+            patch.object(config, "FACTCHECK_BACKEND", "dsh"),
             patch.object(config, "SCRIPT_FACTCHECK_RESEARCH", True),
             patch.object(ai_text, "_dispatch", return_value=raw),
             patch("doci.research.web_research", side_effect=violation),
@@ -504,7 +502,7 @@ factcheck = false
             return current
 
         with (
-            patch.object(config, "TEXT_BACKEND", "opencode_go"),
+            patch.object(config, "TEXT_BACKEND", "dsh"),
             patch.object(config, "SCRIPT_DRAFT_RETRIES", 3),
             patch.object(config, "WRITE_LLM_TIMEOUT", 900),
             patch.object(config, "SCRIPT_DRAFT_TOTAL_TIMEOUT", 1),
@@ -522,7 +520,7 @@ factcheck = false
 
         self.assertEqual(dispatch_mock.call_count, 1)
 
-    def test_factcheck_only_opencode_go_fetches_research_materials(self) -> None:
+    def test_factcheck_only_dsh_fetches_research_materials(self) -> None:
         spec = self._make_spec(
             "factcheck-only",
             pipeline="""\
@@ -551,7 +549,7 @@ factcheck = true
             "issues": [],
         }
         with (
-            patch.object(config, "FACTCHECK_BACKEND", "opencode_go"),
+            patch.object(config, "FACTCHECK_BACKEND", "dsh"),
             patch.object(config, "SCRIPT_FACTCHECK", False),
             patch("doci.research.web_research", return_value=research_data) as research_mock,
             patch("doci.factcheck.verify_and_correct", return_value=corrected) as factcheck_mock,
@@ -584,8 +582,8 @@ factcheck = true
             }
         )
         with (
-            patch.object(config, "RESEARCH_BACKEND", "opencode_go"),
-            patch.object(config, "FACTCHECK_BACKEND", "opencode_go"),
+            patch.object(config, "RESEARCH_BACKEND", "dsh"),
+            patch.object(config, "FACTCHECK_BACKEND", "dsh"),
             patch("doci.research.web_research", return_value=None) as research_mock,
             patch("doci.factcheck.verify_and_correct", return_value=None),
             patch.object(ai_text, "_dispatch", return_value=raw),
@@ -594,7 +592,7 @@ factcheck = true
 
         research_mock.assert_called_once()
 
-    def test_factcheck_required_sources_does_not_reraise_transient_error(self) -> None:
+    def test_factcheck_transient_error_does_not_abort_generation(self) -> None:
         spec = self._make_spec(
             "factcheck-transient-error",
             pipeline="""\
@@ -614,9 +612,8 @@ factcheck = true
             }
         )
         with (
-            patch.object(config, "FACTCHECK_BACKEND", "opencode_go"),
+            patch.object(config, "FACTCHECK_BACKEND", "dsh"),
             patch.object(config, "SCRIPT_FACTCHECK_RESEARCH", False),
-            patch.object(config, "SCRIPT_FACTCHECK_REQUIRE_SOURCES", True),
             patch(
                 "doci.factcheck.verify_and_correct",
                 side_effect=ValueError("一時的なJSON不良"),
@@ -652,7 +649,7 @@ factcheck = true
             "issues": [],
         }
         with (
-            patch.object(config, "FACTCHECK_BACKEND", "opencode_go"),
+            patch.object(config, "FACTCHECK_BACKEND", "dsh"),
             patch.object(config, "SCRIPT_FACTCHECK", False),
             patch.object(config, "SCRIPT_FACTCHECK_RESEARCH", False),
             patch("doci.research.web_research") as research_mock,

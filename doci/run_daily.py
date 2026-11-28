@@ -1,4 +1,4 @@
-"""日次オーケストレータ: コーナー選択→台本(OpenCode Go)→音声(VOICEVOX)→映像(Minimax)→
+"""日次オーケストレータ: コーナー選択→台本(dsh)→音声(VOICEVOX)→映像(Minimax)→
 合成(ffmpeg)→YouTubeアップロード(チャンネル別公開判定)→履歴記録。1回で1本生成。
 """
 from __future__ import annotations
@@ -364,13 +364,7 @@ def _run_once(
     )
 
     # 1) 台本
-    if config.TEXT_BACKEND == "codex":
-        _label_model = config.CODEX_MODEL
-    elif config.OPENCODE_MODEL:
-        _label_model = config.OPENCODE_MODEL
-    else:
-        _label_model = config.TEXT_MODEL
-    _log(f"台本生成 ({config.TEXT_BACKEND} / {_label_model})…")
+    _log(f"台本生成 ({config.TEXT_BACKEND})…")
     cooldown_days = int(
         spec.pipeline_get("topic_cooldown_days", config.TOPIC_COOLDOWN_DAYS)
     )

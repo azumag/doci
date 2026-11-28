@@ -1,7 +1,7 @@
 """Python内蔵プロンプト定数の手書き静的レジストリ（自動探索はしない）。
 
 汎用的な「モジュール変数の文字列リテラルを走査」する自動探索は、無関係な文字列
-リテラルまで書き換え対象にしてしまいうる。ここでは既知の11個の定数だけに限定し、
+リテラルまで書き換え対象にしてしまいうる。ここでは既知の定数だけに限定し、
 各定数を安全に編集するために必要な情報（呼び出し箇所の実kwarg名・この内容を
 アサートしている既存テスト）を手作業で記録する。`fields` は定数の現在のテキストから
 逆算できない情報（プレースホルダを削除されても検出できない）なので、レジストリで
@@ -79,27 +79,9 @@ REGISTRY: tuple[PromptConstant, ...] = (
         relpath="doci/factcheck.py",
         name="_PROMPT",
         fields=frozenset({"reference", "narration", "web_howto"}),
-        call_site="doci/factcheck.py:735",
+        call_site="doci/factcheck.py:78",
         guarded_by=("tests/test_viewer_segment_claims.py",),
         description="ファクトチェック監査資料の収集プロンプト",
-    ),
-    PromptConstant(
-        id="factcheck:_AUDIT_PROMPT",
-        relpath="doci/factcheck.py",
-        name="_AUDIT_PROMPT",
-        fields=frozenset({"reference", "narration"}),
-        call_site="doci/factcheck.py:777",
-        guarded_by=(),
-        description="ファクトチェック監査（事実確認）プロンプト",
-    ),
-    PromptConstant(
-        id="factcheck:_REWRITE_PROMPT",
-        relpath="doci/factcheck.py",
-        name="_REWRITE_PROMPT",
-        fields=frozenset({"narration", "audit"}),
-        call_site="doci/factcheck.py:545",
-        guarded_by=(),
-        description="監査結果に基づくナレーション書き換えプロンプト",
     ),
     PromptConstant(
         id="research:_PROMPT",

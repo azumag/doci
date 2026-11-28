@@ -6,14 +6,15 @@
 - Start from the actual Git checkout and reconcile local state with the live GitHub issue before editing.
 - Validate external-platform behavior with local mocks or fixtures first. Do not create production GitHub issues or labels, upload videos, or change YouTube privacy as an implementation test without explicit user approval.
 - Never save or print tokens, OAuth credentials, API keys, or other secrets.
-- Runtime generation must use the OpenCode Go defaults; Claude CLI/API is not a runtime dependency.
-  The repository-side Claude Action is review-only and must not be introduced into the production path.
+- Runtime generation must use the dsh (DeepSeek Harness) default backend; Claude CLI is only a
+  fallback/explicit comparison path. The repository-side Claude Action is review-only and must not be
+  introduced into the production path.
 
 ## Admin UI synchronization
 
 `doci/admin/` is a local web UI (added in PR #190) for editing `.env`,
-`channels/<id>/channel.toml`, Markdown prompts, and 11 hardcoded prompt string
-constants. When changing anything it depends on, update it in the same change,
+`channels/<id>/channel.toml`, Markdown prompts, and the hardcoded prompt string constants
+registered in `doci/admin/code_prompt_registry.py`. When changing anything it depends on, update it in the same change,
 not as follow-up work:
 
 - Adding/removing/renaming a prompt string constant in `doci/ai_text.py`,

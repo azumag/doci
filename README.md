@@ -3,25 +3,21 @@
 設定駆動の複数チャンネルについて、台本・音声・映像・投稿までを日次実行するワークフローアプリ。
 短尺は縦9:16、180秒超は横16:9へ自動ルーティングする。
 
-- 台本生成・リサーチ・構成プラン・ファクトチェック・図表背景 = **Codex（`CODEX_MODEL` で指定）**。
+- 台本生成・リサーチ・構成プラン・ファクトチェック・図表背景 = **dsh (DeepSeek Harness)** の
+  既定モデル `deepseek-v4.1-flash`。dsh が失敗した場合だけ Claude CLI
+  (`DSH_FALLBACK_CLAUDE_MODEL`、既定 `haiku`) へフォールバックする（空で無効化）。
 - 映像生成 = **Minimax**（画像 `image-01` ＋ 一部 Hailuo 動画）。
 - 音声 = **VOICEVOX**（コーナー別の声）。
 - BGM = インターナショナル ピアノ（PD/CC0版を `channels/ideology/bgm/` に同梱）。
 - 合成 = **ffmpeg**（Ken Burns・連結・BGMミックス・字幕焼込み）。
 
-実行時の生成・リサーチ・検証は Claude CLI/API にも OpenCode CLI/API にも依存しません。
-Claude は、必要な場合に Pull Request の品質確認を行うリポジトリ側 GitHub Actions
-（`claude-review.yml`）でのみ使います。既存の `TEXT_BACKEND=opencode_go` や
-`*_BACKEND=claude` は旧設定との互換性のために残していますが、自動フォールバックでは呼び出しません。
-Codexリサーチは実取得済みの候補・一次資料URLだけを根拠として受け入れ、資料がない場合は出典を作らず
-リサーチなしで生成を続けます。
-ファクトチェックも取得済みの `facts` がある場合だけ実行し、MiniMaxが構造化監査、
-Qwenが監査結果だけに基づく文章修正を担当します。資料がない場合は原文を維持します。
-資料欠落を実行失敗にしたい運用だけ `SCRIPT_FACTCHECK_REQUIRE_SOURCES=1` を明示します。
-監査段・書き換え段いずれかの恒常的失敗（モデル誤設定・API障害等）も
-実行失敗にしたい運用だけ `SCRIPT_FACTCHECK_REQUIRE_AUDIT=1` を明示します
-（既定は原文維持で後続処理）。
-2段処理全体は既定で `SCRIPT_FACTCHECK_TOTAL_TIMEOUT=900` 秒に制限され、`0` で無制限にできます。
+実行時の生成・リサーチ・検証は dsh と（フォールバック／比較時の）Claude CLI だけで完結し、
+Codex にも OpenCode にも依存しません。Claude は Pull Request の品質確認を行う
+リポジトリ側 GitHub Actions（`claude-review.yml`）でも使います。
+リサーチは Web 検索・実ページ取得で確認した事実だけを採用し、取得できない場合は
+出典を作らずリサーチなしで生成を続けます。
+ファクトチェックも取得済みの `facts` があれば参考資料として渡しつつ、dsh 自身の
+Web 検証で narration を修正します。資料がない場合も原文を維持せず検証を試みます。
 
 同梱の `ideology` チャンネルには次の2コーナーがある。
 
@@ -53,6 +49,23 @@ python3 -m venv .venv && . .venv/bin/activate
 pip install -e .                 # YouTube アップロード用ライブラリ
 cp .env.example .env             # 値を埋める（MINIMAX_API_KEY 等）
 ```
+
+### LLM バックエンド（dsh / claude）
+既定は dsh (DeepSeek Harness) で、モデルは dsh 側の既定 `deepseek-v4.1-flash` 固定。
+launchd の PATH では `#!/usr/bin/env node` が解決できない恐れがあるため、dsh は
+node と bin.js の絶対パスで起動する。
+
+- `DSH_NODE`: node の絶対パス（既定 `/Users/azumag/.nvm/versions/node/v24.22.1/bin/node`。
+  存在しない場合は PATH の `node`）
+- `DSH_JS`: dsh の `lib/bin.js` の絶対パス（既定
+  `/Users/azumag/.local/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js`）
+- `DSH_TIMEOUT`: dsh 1回の実行上限秒（既定 900。0以下でも900秒へ戻す）
+- `DSH_FALLBACK_CLAUDE_MODEL`: dsh 失敗時だけ使う Claude CLI モデル（既定 `haiku`。空で無効）
+- `TEXT_BACKEND`: `dsh`（既定）または `claude`
+- `RESEARCH_BACKEND` / `FACTCHECK_BACKEND` / `CHART_BG_BACKEND`: 同じく `dsh` または `claude`
+
+`TEXT_BACKEND` 等に旧値 `codex` / `opencode` / `opencode_go` を設定すると、黙って
+読み替えず起動時に「廃止された値です。dsh か claude を指定してください」と失敗する。
 
 旧単一チャンネル配置から更新する場合、未追跡の履歴・OAuthファイルを先にdry-run確認して移す。
 
@@ -775,13 +788,13 @@ launchd エージェント（`com.azumag.doci.generate`）を現在のプロジ�
 ## クラウド移行
 ローカル依存は **VOICEVOX のみ**。`.github/workflows/daily.yml` が雛形:
 VOICEVOX を service container（2話者内蔵・常時稼働不要）で起動し、台本・文章修正・
-リサーチ・監査は Codex、映像は Minimax REST、
+リサーチ・監査は dsh、映像は Minimax REST、
 cron で日次実行。Secrets は GitHub Secrets に格納する。
 
 ## 構成
-- `doci/ai_text.py` 台本・文章修正（Codex、JSON出力）
-- `doci/research.py` リサーチ（Codex、取得済み資料内で整理）
-- `doci/factcheck.py` 構造化監査 → 文章修正（Codex）
+- `doci/ai_text.py` 台本・文章修正（dsh、JSON出力）
+- `doci/research.py` リサーチ（dsh、Web検索・実ページ取得）
+- `doci/factcheck.py` ファクトチェック（dsh）
 - `doci/voicevox.py` 音声合成（文ごとの再生長＝字幕タイミング付き）
 - `doci/minimax.py` 画像/動画（非同期ポーリング）
 - `doci/compose.py` ffmpeg 合成（9:16・字幕焼込み）

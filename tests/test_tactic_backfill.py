@@ -1,7 +1,7 @@
 """issue #106: 過去動画のnarrationからviewer_actionを抽出するbackfillのテスト。
 
 対象: doci.tactic_backfill の 抽出・JSONL保存・レジューム・スキップ判定。
-LLM呼び出し(run_codex/_run_opencode_go)は全てモックする。
+LLM呼び出し(run_text_with_fallback)は全てモックする。
 """
 from __future__ import annotations
 
@@ -206,27 +206,31 @@ class TacticBackfillTest(unittest.TestCase):
         self.assertIn("空文字", tactic_backfill._EXTRACT_PROMPT)
         self.assertIn("{narration}", tactic_backfill._EXTRACT_PROMPT)
 
-    def test_extract_uses_codex_without_web_fetch(self) -> None:
+    def test_extract_uses_text_fallback_without_web_fetch(self) -> None:
         from doci import llm
 
-        with patch.object(llm, "run_codex", return_value='{"viewer_action": "X", "youtube_creator_problem": "Y"}') as mock_codex:
+        with patch.object(
+            llm,
+            "run_text_with_fallback",
+            return_value='{"viewer_action": "X", "youtube_creator_problem": "Y"}',
+        ) as mock_run:
             result = tactic_backfill._extract(
-                "ナレーション本文", backend="codex", timeout=120
+                "ナレーション本文", backend="dsh", timeout=120
             )
-        mock_codex.assert_called_once()
-        _, kwargs = mock_codex.call_args
+        mock_run.assert_called_once()
+        kwargs = mock_run.call_args.kwargs
         self.assertEqual(kwargs["min_web_fetches"], 0)
         self.assertEqual(result["viewer_action"], "X")
 
     def test_extract_rejects_unknown_backend(self) -> None:
         with self.assertRaises(RuntimeError):
-            tactic_backfill._extract("本文", backend="claude", timeout=120)
+            tactic_backfill._extract("本文", backend="bogus", timeout=120)
 
     def test_run_rejects_unsupported_backend_before_writing_rows(self) -> None:
         """未対応バックエンドは一括拒否され、error行を書き残さない。"""
         self._write_history_row(video_id="v1", workdir=str(self.root / "wd1"))
         with self.assertRaisesRegex(RuntimeError, "未対応のバックフィル抽出バックエンド"):
-            tactic_backfill.run(self.spec, backend="claude")
+            tactic_backfill.run(self.spec, backend="bogus")
         self.assertEqual(self._read_backfill_rows(), [])
 
     def test_only_video_id_reprocesses_empty_row(self) -> None:
