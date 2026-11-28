@@ -1,6 +1,6 @@
 """Python内蔵プロンプト定数の安全な編集: AST位置特定によるバイト単位スプライス。
 
-対象は `doci/admin/code_prompt_registry.py` に手書き登録された11個の定数のみ
+対象は `doci/admin/code_prompt_registry.py` に手書き登録された定数のみ
 （汎用探索はしない）。`ast` の `col_offset`/`end_col_offset` は UTF-8 **バイト**
 オフセットであり文字オフセットではない — 日本語主体のソースでこれを取り違えると
 文字化けするため、切り出した範囲を `ast.literal_eval()` で元の値と突き合わせてから
