@@ -1,5 +1,9 @@
 # 台本執筆モデル比較調査 (2026-08-08)
 
+> 注: これは過去ログです。現在の doci は codex / OpenCode 経路を廃止し、dsh
+> (DeepSeek Harness) の既定モデルと Claude CLI フォールバックだけを使います。
+> 現在の比較手順は `tools/compare_script_models.py` を参照してください。
+
 OpenCode Go ゲートウェイで利用可能なモデルの、doci 台本執筆 (narration) への適性を比較した調査結果。
 
 ## 背景

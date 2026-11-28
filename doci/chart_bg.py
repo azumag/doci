@@ -1,9 +1,9 @@
 """図表シーンの背景素材を「テーマ＋図表内容」に合わせて都度選定・取得する。
 
-LLM(CHART_BG_BACKEND設定。既定 OpenCode Go、codex/Claudeは旧設定を明示した場合のみ)が各項目の
-英語検索クエリと media(image/video)を返し、Pexels から取得。
-結果は workdir に scene_NN_chart_bg.json としてキャッシュし、再レンダで使い回す。
-timeline は各出来事ごとに1背景（順次切替用）、それ以外は1背景。
+LLM(CHART_BG_BACKEND: dsh 既定 / claude 明示時)が各項目の英語検索クエリと
+media(image/video)を返し、Pexels から取得。dsh 失敗時は Claude CLI へ
+フォールバックする。結果は workdir に scene_NN_chart_bg.json としてキャッシュし、
+再レンダで使い回す。timeline は各出来事ごとに1背景（順次切替用）、それ以外は1背景。
 """
 from __future__ import annotations
 
@@ -59,35 +59,12 @@ def select(spec: dict, theme: str) -> list[dict]:
         f"背景は {n} 個必要（順番厳守）。JSON のみ出力する:\n"
         '{"backgrounds":[{"query":"...","media":"image"}]}'
     )
-    if config.CHART_BG_BACKEND == "codex":
+    if config.CHART_BG_BACKEND == "dsh":
         # Web取得は不要なタスクなので fetch ガードは無効化(min_web_fetches=0)。
-        # timeout はサンドボックス起動オーバーヘッドを見込む。
-        txt = llm.run_codex_with_fallback(prompt, timeout=180, min_web_fetches=0)
-    elif config.CHART_BG_BACKEND == "opencode_go":
-        from . import ai_text
-
-        txt = ai_text._run_opencode_go(
-            prompt,
-            ai_text._opencode_go_model(
-                config.OPENCODE_MODEL or config.OPENCODE_GO_DEFAULT_MODEL
-            ),
-            timeout=120,
-        )
-    elif config.CHART_BG_BACKEND == "opencode":
-        from . import ai_text
-
-        txt = ai_text._run_opencode(
-            prompt,
-            ai_text._opencode_cli_aux_model(
-                config.OPENCODE_MODEL or config.OPENCODE_GO_DEFAULT_MODEL,
-                explicit=bool(config.OPENCODE_MODEL),
-            ),
-            config.OPENCODE_AGENT,
-            timeout=120,
-        )
+        txt = llm.run_text_with_fallback(prompt, timeout=180, min_web_fetches=0)
     elif config.CHART_BG_BACKEND == "claude":
         txt = llm.run_claude(
-            prompt, config.legacy_claude_model(config.TEXT_MODEL), timeout=120
+            prompt, config.DSH_FALLBACK_CLAUDE_MODEL, timeout=180
         )
     else:
         raise UnsupportedChartBackendError(

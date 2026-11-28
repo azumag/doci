@@ -1,162 +1,25 @@
-"""台本生成（OpenCode Go / qwen3.7-plus）。
+"""台本生成（dsh / Claude CLI）。
 
-Minimax は文章生成に使わない（方針）。
 バックエンド:
-  - claude_cli (旧・明示時のみ): 認証済みの `claude` CLI を print モードで呼ぶ
-  - anthropic        (クラウド): Anthropic API (ANTHROPIC_API_KEY) を直叩き
-  - opencode         (代替):     `opencode run --agent ...`
+  - dsh    (既定): DeepSeek Harness の既定モデルで執筆する
+  - claude (比較・障害時): 認証済みの `claude` CLI を制限モードで呼ぶ
 """
 from __future__ import annotations
 
 import argparse
 import json
-import queue
 import re
-import socket
 import subprocess
-import threading
 from collections.abc import Callable
 import sys
 import time
-import urllib.error
-import urllib.request
 from datetime import date as _date
-from pathlib import Path
 
 from . import channel, config, corners, history, llm
 from .channel import ChannelSpec, CornerSpec
 
 REQUIRED_KEYS = ("title", "description", "tags", "narration", "scenes")
 _DEFAULT_WRITE_TIMEOUT = object()
-_RESPONSE_END = object()
-
-
-def _shutdown_response(response) -> None:  # type: ignore[no-untyped-def]
-    """読み取り待ちのソケットを、可能ならshutdownしてワーカーを解放する。"""
-    for candidate in (
-        getattr(response, "fp", None),
-        getattr(getattr(response, "fp", None), "raw", None),
-        getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None),
-    ):
-        shutdown = getattr(candidate, "shutdown", None)
-        if callable(shutdown):
-            try:
-                shutdown(socket.SHUT_RDWR)
-            except (OSError, TypeError):
-                pass
-
-
-class _ResponseReadWorker:
-    """settimeout非対応の応答を、接続ごとに1本の読み取りワーカーで消費する。"""
-
-    def __init__(
-        self,
-        reader: Callable[[], object],
-        response,  # type: ignore[no-untyped-def]
-        *,
-        empty_is_end: bool = False,
-    ) -> None:
-        self._reader = reader
-        self._response = response
-        self._empty_is_end = empty_is_end
-        self._events: queue.Queue[tuple[bool, object]] = queue.Queue(maxsize=1)
-        self._cancelled = threading.Event()
-        self._worker = threading.Thread(
-            target=self._run, daemon=True, name="doci-response-reader"
-        )
-        self._worker.start()
-
-    def _publish(self, event: tuple[bool, object]) -> bool:
-        while not self._cancelled.is_set():
-            try:
-                self._events.put(event, timeout=0.1)
-                return True
-            except queue.Full:
-                continue
-        return False
-
-    def _run(self) -> None:
-        while not self._cancelled.is_set():
-            try:
-                value = self._reader()
-            except StopIteration:
-                self._publish((False, _RESPONSE_END))
-                return
-            except BaseException as exc:  # noqa: BLE001 - propagate reader errors
-                self._publish((False, exc))
-                return
-            if not self._publish((True, value)):
-                return
-            if self._empty_is_end and not value:
-                return
-
-    def next(self, timeout_seconds: float) -> object:
-        try:
-            succeeded, value = self._events.get(timeout=max(0.001, timeout_seconds))
-        except queue.Empty as exc:
-            self.cancel()
-            raise socket.timeout("stream read timeout") from exc
-        if succeeded:
-            return value
-        if value is _RESPONSE_END:
-            raise StopIteration
-        raise value  # type: ignore[misc]
-
-    def cancel(self) -> None:
-        if self._cancelled.is_set():
-            return
-        self._cancelled.set()
-        _shutdown_response(self._response)
-        close = getattr(self._response, "close", None)
-        if callable(close):
-            try:
-                close()
-            except OSError:
-                pass
-        self._worker.join(timeout=0.2)
-
-
-def _read_response_until_deadline(response, deadline: float) -> bytes:  # type: ignore[no-untyped-def]
-    """settimeout非対応のHTTP応答を、接続単位のworkerで期限まで読む。"""
-    chunks: list[bytes] = []
-    response_timeout_supported = False
-    fallback_reader: _ResponseReadWorker | None = None
-    try:
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("Anthropic API が時間上限に達しました")
-            for candidate in (
-                getattr(response, "fp", None),
-                getattr(getattr(response, "fp", None), "raw", None),
-                getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None),
-            ):
-                setter = getattr(candidate, "settimeout", None)
-                if callable(setter):
-                    try:
-                        setter(remaining)
-                    except OSError:
-                        pass
-                    else:
-                        response_timeout_supported = True
-            try:
-                if fallback_reader is not None:
-                    chunk = fallback_reader.next(remaining)
-                elif response_timeout_supported:
-                    chunk = response.read(4096)
-                else:
-                    fallback_reader = _ResponseReadWorker(
-                        lambda: response.read(4096), response, empty_is_end=True
-                    )
-                    chunk = fallback_reader.next(remaining)
-            except socket.timeout as exc:
-                raise TimeoutError("Anthropic API が時間上限に達しました") from exc
-            if not chunk:
-                return b"".join(chunks)
-            chunks.append(chunk)  # type: ignore[arg-type]
-    finally:
-        if fallback_reader is not None:
-            fallback_reader.cancel()
 
 
 def _monotonic() -> float:
@@ -170,7 +33,7 @@ _extract_json = llm.extract_json
 def _write_timeout(
     override: int | float | None | object = _DEFAULT_WRITE_TIMEOUT,
 ) -> int | float | None:
-    """CLI/APIの全体待機上限。0は明示的な長文待機モード。"""
+    """Claude CLI の全体待機上限。0は明示的な長文待機モード。"""
     if override is _DEFAULT_WRITE_TIMEOUT:
         return _whole_write_timeout()
     if override is None:
@@ -179,564 +42,25 @@ def _write_timeout(
 
 
 def _whole_write_timeout() -> int | None:
-    """ストリーム全体の上限。0は長文を最後まで待つ。"""
+    """執筆1回の全体上限。0は長文を最後まで待つ。"""
     return config.WRITE_LLM_TIMEOUT if config.WRITE_LLM_TIMEOUT > 0 else None
-
-
-def _run_claude_cli(
-    prompt: str,
-    model: str,
-    timeout: int | float | None | object = _DEFAULT_WRITE_TIMEOUT,
-) -> str:
-    return llm.run_claude(
-        prompt, config.legacy_claude_model(model), timeout=_write_timeout(timeout)
-    )
-
-
-def _run_anthropic(
-    prompt: str,
-    model: str,
-    timeout: int | float | None | object = _DEFAULT_WRITE_TIMEOUT,
-) -> str:
-    key = config.get("ANTHROPIC_API_KEY")
-    if not key:
-        raise RuntimeError("ANTHROPIC_API_KEY が未設定です (TEXT_BACKEND=anthropic)")
-    body = json.dumps(
-        {
-            "model": config.legacy_claude_model(model),
-            "max_tokens": 2000,
-            "messages": [{"role": "user", "content": prompt}],
-        }
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        "https://api.anthropic.com/v1/messages",
-        data=body,
-        headers={
-            "x-api-key": key,
-            "anthropic-version": "2023-06-01",
-            "content-type": "application/json",
-        },
-    )
-    request_timeout = _write_timeout(timeout)
-    deadline = (
-        time.monotonic() + request_timeout if request_timeout is not None else None
-    )
-    open_timeout = request_timeout
-    if deadline is not None:
-        open_timeout = max(0.001, deadline - time.monotonic())
-    with urllib.request.urlopen(req, timeout=open_timeout) as resp:
-        payload = resp.read() if deadline is None else _read_response_until_deadline(resp, deadline)
-        data = json.loads(payload.decode("utf-8"))
-    return "".join(b.get("text", "") for b in data.get("content", []))
-
-
-def _opencode_go_key() -> str:
-    """環境変数を優先し、無ければ OpenCode の既存認証ストアから Go の鍵を読む。"""
-    if config.OPENCODE_GO_API_KEY:
-        return config.OPENCODE_GO_API_KEY
-    auth_file = Path(config.OPENCODE_AUTH_FILE).expanduser()
-    try:
-        auth = json.loads(auth_file.read_text(encoding="utf-8"))
-        key = auth.get("opencode-go", {}).get("key", "")
-    except (OSError, json.JSONDecodeError, AttributeError):
-        key = ""
-    if not key:
-        raise RuntimeError(
-            "OPENCODE_GO_API_KEY が未設定で、OpenCode認証ストアにも "
-            f"opencode-go の鍵がありません: {auth_file}"
-        )
-    return key
-
-
-def _opencode_go_model(model: str) -> str:
-    """OpenCode Go APIへ渡せるモデル名だけを許可する。
-
-    bare model はゲートウェイの既定プロバイダとして後方互換に受け入れるが、
-    provider-qualified な別プロバイダ名をそのまま送ると、Go APIではなく別の
-    認証経路を暗黙に要求するため、既定のQwenへ安全に戻す。
-    """
-    if not model:
-        raise RuntimeError(
-            "TEXT_BACKEND=opencode_go ではモデルを指定してください "
-            f"（例: {config.OPENCODE_GO_DEFAULT_MODEL}）"
-        )
-    provider, separator, _ = model.partition("/")
-    if separator and provider != "opencode-go":
-        raise RuntimeError(
-            "TEXT_BACKEND=opencode_go では OPENCODE_MODEL を "
-            "opencode-go/<model> 形式で指定してください"
-        )
-    model_id = model.split("/", 1)[1] if separator else model
-    if model_id.startswith(("claude-", "anthropic/")):
-        raise RuntimeError(
-            "TEXT_BACKEND=opencode_go ではClaudeモデルを使えません。 "
-            f"{config.OPENCODE_GO_DEFAULT_MODEL} を指定してください"
-        )
-    return model
-
-
-_DEFAULT_OPENCODE_GO_TIMEOUT = object()
-
-# content無しのfinish=stopチャンクを連続で受けてよい上限。これを超えたら
-# 終端とみなす(異常系の無限ループ防止。issue #153)。
-_MAX_EMPTY_STOP_CHUNKS = 5
-
-
-# 閉じタグがある<think>ブロックは内容ごと除去する(大文字・属性付きも対応)。
-# タグ名直後に境界(?=[\s/>])を要求し、<thinks> / <thinkable> 等への誤マッチを防ぐ。
-_THINK_TAG_RE = re.compile(
-    r"<[Tt][Hh][Ii][Nn][Kk](?=[\s/>])[^>]*>.*?</[Tt][Hh][Ii][Nn][Kk](?=[\s/>])[^>]*>",
-    re.DOTALL,
-)
-# 開始タグを伴わない孤立した</think>(reasoningモデルが開始タグを省略して
-# 「reasoning...</think>回答」の形で返す既知形式)のタグ名境界付きパターン。
-_LEFT_OVER_THINK_OPEN_RE = re.compile(r"<[Tt][Hh][Ii][Nn][Kk](?=[\s/>])[^>]*>")
-_LEFT_OVER_THINK_CLOSE_RE = re.compile(r"</[Tt][Hh][Ii][Nn][Kk](?=[\s/>])[^>]*>")
-# 自己終端形<think/>はreasoningなしの意味で、タグのみ除去する。
-_SELF_CLOSING_THINK_RE = re.compile(
-    r"<[Tt][Hh][Ii][Nn][Kk](?=[\s/>])[^>]*/>"
-)
-
-
-def _strip_think_tags(text: str) -> str:
-    """OpenAI互換エンドポイント由来の reasoning タグ(<think>...</think>)を除去する。
-
-    <think>は小文字・大文字・属性付き(<think budget="...">)を内容ごと除去する。
-    自己終端形<think/>はタグのみ除去する。閉じタグを欠いた未完了の<think>
-    (ストリーム切断等)は、タグ以降のreasoning断片を本文へ漏らさないよう切り落とす。
-    逆に、開始タグを伴わない孤立した</think>(DeepSeek系が開始タグを省略して返す
-    既知形式)は、reasoning部分を捨ててタグ以降の実際の回答を残す(issue #153)。
-    <thinks>等、thinkで始まる別タグや本文中のリテラルにはタグ名境界により
-    マッチしない。
-    """
-    # 自己終端形<think/>はペア形の開始タグパターンにもマッチしてしまうため、
-    # 先に除去する(「<think/>回答A<think>reasoning</think>回答B」のような併存で
-    # 回答Aが失われないように、issue #153 Claudeレビュー5巡目)。
-    cleaned = _SELF_CLOSING_THINK_RE.sub("", text)
-    cleaned = _THINK_TAG_RE.sub("", cleaned)
-    # 孤立した</think>: タグより前はreasoning、後が実際の回答。未終端<think>の
-    # 切り落としより先に適用する(「reasoning</think>回答<think>切断」のような
-    # 併存入力でもreasoning断片とリテラル</think>が漏れないように)。
-    leftover_close = _LEFT_OVER_THINK_CLOSE_RE.search(cleaned)
-    if leftover_close:
-        cleaned = cleaned[leftover_close.end() :]
-    # 未終端の<think>開始タグより後はreasoning断片とみなし切り落とす。
-    leftover_open = _LEFT_OVER_THINK_OPEN_RE.search(cleaned)
-    if leftover_open:
-        cleaned = cleaned[: leftover_open.start()]
-    return cleaned.strip()
-
-
-def _run_opencode_go(
-    prompt: str,
-    model: str,
-    timeout: int | None | object = _DEFAULT_OPENCODE_GO_TIMEOUT,
-) -> str:
-    """OpenCode CLIを介さず、OpenCode GoのOpenAI互換APIへ直接接続する。
-
-    issue #153: 以前はAnthropic互換エンドポイント(`/messages`+`x-api-key`)を使っていた
-    が、Console Goプロバイダ経由のモデル(kimi-k3 / deepseek-v4-pro / glm-5.2 /
-    mimo-v2.5-pro等)がAnthropic SSE変換に失敗して空応答になるため、
-    OpenAI互換エンドポイント(`/chat/completions`+`Authorization: Bearer`)へ統一した。
-    全モデルで応答することを実測確認済み(deepseek-v4-flash / qwen3.7-plus /
-    minimax-m3を含む)。
-    """
-    model = _opencode_go_model(model)
-    _, sep, model_id = model.partition("/")
-    if not sep:
-        model_id = model
-    body = json.dumps(
-        {
-            "model": model_id,
-            "max_tokens": config.OPENCODE_GO_MAX_TOKENS,
-            "stream": True,
-            "messages": [{"role": "user", "content": prompt}],
-        }
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        f"{config.OPENCODE_GO_BASE_URL}/chat/completions",
-        data=body,
-        headers={
-            "authorization": f"Bearer {_opencode_go_key()}",
-            "content-type": "application/json",
-            # Python標準UAはGoゲートウェイで403になるため、アプリ固有UAを明示する。
-            "user-agent": "doci/1.0",
-        },
-    )
-    started = time.monotonic()
-    next_progress = 60.0
-    text_parts: list[str] = []
-    text_chars = 0
-    stop_reason = ""
-    empty_stop_count = 0
-    if timeout is _DEFAULT_OPENCODE_GO_TIMEOUT:
-        deadline_timeout = _whole_write_timeout()
-    else:
-        deadline_timeout = timeout if isinstance(timeout, (int, float)) and timeout > 0 else None
-    # 全体上限とidle上限を同時に0にすると、Claudeフォールバックなしの既定経路が
-    # 無音SSEで復帰不能になるため、明示的な全体無制限時にもidleだけは残す。
-    idle_timeout = (
-        config.WRITE_LLM_IDLE_TIMEOUT
-        if config.WRITE_LLM_IDLE_TIMEOUT > 0
-        else (300 if deadline_timeout is None else None)
-    )
-    request_limits = [value for value in (deadline_timeout, idle_timeout) if value is not None]
-    request_timeout = min(request_limits) if request_limits else None
-    deadline_expired = threading.Event()
-    received_terminal = False
-
-    def set_stream_timeout(response, timeout_seconds: float | None) -> bool:  # type: ignore[no-untyped-def]
-        """各行の読み取り前にソケットへ残り時間を設定し、全体上限をreadlineにも適用する。"""
-        if timeout_seconds is None:
-            return True
-        candidates = (
-            getattr(getattr(response, "fp", None), "raw", None),
-            getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None),
-        )
-        for candidate in candidates:
-            setter = getattr(candidate, "settimeout", None)
-            if callable(setter):
-                try:
-                    setter(timeout_seconds)
-                except OSError:
-                    pass
-                else:
-                    return True
-        return False
-
-    try:
-        with urllib.request.urlopen(req, timeout=request_timeout) as resp:
-            fallback_reader: _ResponseReadWorker | None = None
-            try:
-                stream = iter(resp)
-                stream_timeout_warning_logged = False
-                response_read = getattr(resp, "read1", None) or getattr(resp, "read", None)
-                byte_mode = callable(response_read)
-                line_buffer = bytearray()
-                last_socket_timeout: float | None = None
-                while True:
-                    remaining = (
-                        deadline_timeout - (time.monotonic() - started)
-                        if deadline_timeout is not None
-                        else None
-                    )
-                    if remaining is not None and remaining <= 0:
-                        deadline_expired.set()
-                        raise RuntimeError("OpenCode Go API が時間上限に達しました")
-                    if remaining is not None:
-                        remaining = max(0.001, remaining)
-                    read_timeout = remaining
-                    if idle_timeout is not None:
-                        read_timeout = (
-                            min(read_timeout, idle_timeout)
-                            if read_timeout is not None
-                            else idle_timeout
-                        )
-                    update_socket_timeout = (
-                        read_timeout is not None
-                        and (
-                            last_socket_timeout is None
-                            or abs(read_timeout - last_socket_timeout) >= 0.1
-                        )
-                    )
-                    if read_timeout is None:
-                        stream_timeout_applied = True
-                    elif update_socket_timeout:
-                        stream_timeout_applied = set_stream_timeout(resp, read_timeout)
-                    else:
-                        stream_timeout_applied = last_socket_timeout is not None
-                    if update_socket_timeout and stream_timeout_applied:
-                        last_socket_timeout = read_timeout
-                    if not stream_timeout_applied:
-                        if not stream_timeout_warning_logged:
-                            _log("警告: OpenCode Goストリームのソケット期限を設定できません")
-                            stream_timeout_warning_logged = True
-                    try:
-                        if b"\n" in line_buffer:
-                            raw_line, _, remainder = line_buffer.partition(b"\n")
-                            line_buffer = bytearray(remainder)
-                            raw = raw_line + b"\n"
-                        elif byte_mode:
-                            if fallback_reader is not None:
-                                chunk = fallback_reader.next(read_timeout)
-                            elif stream_timeout_applied:
-                                chunk = response_read(4096)
-                            else:
-                                fallback_reader = _ResponseReadWorker(
-                                    lambda: response_read(4096), resp
-                                )
-                                chunk = fallback_reader.next(read_timeout)
-                            if not chunk:
-                                if line_buffer:
-                                    raw = bytes(line_buffer)
-                                    line_buffer.clear()
-                                else:
-                                    raise StopIteration
-                            else:
-                                line_buffer.extend(chunk)
-                                continue
-                        elif fallback_reader is not None:
-                            raw = fallback_reader.next(read_timeout)
-                        elif stream_timeout_applied:
-                            raw = next(stream)
-                        else:
-                            fallback_reader = _ResponseReadWorker(
-                                lambda: next(stream), resp
-                            )
-                            raw = fallback_reader.next(read_timeout)
-                    except socket.timeout as exc:
-                        if (
-                            deadline_timeout is not None
-                            and time.monotonic() - started >= deadline_timeout
-                        ):
-                            deadline_expired.set()
-                            raise RuntimeError("OpenCode Go API が時間上限に達しました") from exc
-                        raise RuntimeError("OpenCode Go API の無通信タイムアウト") from exc
-                    except StopIteration:
-                        if line_buffer:
-                            raw = bytes(line_buffer)
-                            line_buffer.clear()
-                        else:
-                            if (
-                                deadline_expired.is_set()
-                                or (
-                                    deadline_timeout is not None
-                                    and time.monotonic() - started >= deadline_timeout
-                                )
-                            ):
-                                deadline_expired.set()
-                                raise RuntimeError(
-                                    "OpenCode Go API が時間上限に達しました"
-                                )
-                            # [DONE]/stop_reasonを省略するゲートウェイでも、ストリームの
-                            # 自然終了は完全な本文の終端として受け入れる。
-                            received_terminal = True
-                            break
-                    line = raw.decode("utf-8", errors="replace").strip()
-                    if not line.startswith("data:"):
-                        continue
-                    payload = line[5:].lstrip()
-                    if not payload:
-                        continue
-                    if payload == "[DONE]":
-                        received_terminal = True
-                        break
-                    try:
-                        event = json.loads(payload)
-                    except json.JSONDecodeError:
-                        continue
-                    event_type = event.get("type")
-                    if event_type == "error":
-                        raise RuntimeError(f"OpenCode Go API error: {event.get('error', event)}")
-                    delta = event.get("delta") or {}
-                    if delta.get("type") == "text_delta":
-                        part = delta.get("text", "")
-                        text_parts.append(part)
-                        text_chars += len(part)
-                    # OpenAI互換のチャンク形式 (issue #153): choices[0].delta.content
-                    choices = event.get("choices") or []
-                    if choices:
-                        choice = choices[0]
-                        if not isinstance(choice, dict):
-                            continue
-                        finish = choice.get("finish_reason")
-                        delta_content = (choice.get("delta") or {}).get("content")
-                        if isinstance(delta_content, str) and delta_content:
-                            text_parts.append(delta_content)
-                            text_chars += len(delta_content)
-                        if finish:
-                            # "length"(max_tokens到達)・"content_filter"等も含め、
-                            # 終端理由を受信した時点でストリーム終端とみなす。
-                            # [DONE]を送らず接続を保持するゲートウェイでも、
-                            # max_tokens到達をタイムアウト誤報告しないため
-                            # (issue #153 Claudeレビュー4巡目)。
-                            # ただし本文が1文字も無いのにstopで終わるのは、
-                            # 先行するcontent付きチャンクを出し忘れた/遅延した
-                            # ゲートウェイの異常系とみなし、ストリームを継続して
-                            # 後続チャンクを待つ(deepseek-v4-flashで実測)。
-                            # ただし同一チャッタリングを無限に許さないよう上限を設ける。
-                            if finish == "stop" and not text_parts:
-                                if empty_stop_count >= _MAX_EMPTY_STOP_CHUNKS:
-                                    stop_reason = finish
-                                    received_terminal = True
-                                    break
-                                empty_stop_count += 1
-                                continue
-                            stop_reason = (
-                                "max_tokens" if finish == "length" else finish
-                            )
-                            received_terminal = True
-                            break
-                    if event_type == "message_delta":
-                        stop_reason = delta.get("stop_reason") or stop_reason
-                        if stop_reason:
-                            received_terminal = True
-                            break
-                    if (
-                        not received_terminal
-                        and (
-                            deadline_expired.is_set()
-                            or (
-                                deadline_timeout is not None
-                                and time.monotonic() - started >= deadline_timeout
-                            )
-                        )
-                    ):
-                        raise RuntimeError("OpenCode Go API が時間上限に達しました")
-                    elapsed = time.monotonic() - started
-                    if elapsed >= next_progress:
-                        _log(
-                            f"OpenCode Go ({model_id}) 生成中 "
-                            f"({elapsed:.0f}s / 本文{text_chars}字)"
-                        )
-                        next_progress += 60.0
-            finally:
-                if fallback_reader is not None:
-                    fallback_reader.cancel()
-            if deadline_expired.is_set() and not received_terminal:
-                raise RuntimeError("OpenCode Go API が時間上限に達しました")
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:500]
-        raise RuntimeError(f"OpenCode Go API failed (HTTP {exc.code}): {detail}") from exc
-    except (TimeoutError, OSError, ValueError) as exc:
-        if deadline_expired.is_set() and not received_terminal:
-            raise RuntimeError("OpenCode Go API が時間上限に達しました") from exc
-        raise
-    text = "".join(text_parts)
-    # OpenAI互換エンドポイント経由のモデル(minimax-m3等)が reasoning を
-    # <think>...</think> で本文に混入させることがある(実測)。narration等の
-    # 本文として意図しないため除去する。
-    text = _strip_think_tags(text)
-    if stop_reason == "max_tokens":
-        raise RuntimeError(
-            f"OpenCode Go API が max_tokens={config.OPENCODE_GO_MAX_TOKENS} に達しました"
-        )
-    if not text.strip():
-        raise RuntimeError(f"OpenCode Go API が空の本文を返しました (stop_reason={stop_reason or 'unknown'})")
-    _log(
-        f"OpenCode Go ({model_id}) 完了 "
-        f"({time.monotonic() - started:.1f}s / 本文{len(text)}字)"
-    )
-    return text
-
-
-def _run_opencode(
-    prompt: str,
-    model: str,
-    agent: str,
-    timeout: int | float | None | object = _DEFAULT_WRITE_TIMEOUT,
-) -> str:
-    if not model and not agent:
-        raise RuntimeError(
-            "OPENCODE_MODEL か OPENCODE_AGENT のどちらかを設定してください (TEXT_BACKEND=opencode)"
-        )
-    # 呼び出し元がカスタムエージェントを明示していればそれを優先。未指定（既定）の場合は
-    # 下で opencode.json に定義する最小エージェント doci-write を使う。
-    # -m（モデル指定）と --agent（エージェント指定）は併用可能な CLI 仕様のため、
-    # model の有無に関わらず必ず --agent を付ける。
-    effective_agent = agent or "doci-write"
-    cmd = ["opencode", "run"]
-    if model:
-        cmd += ["-m", model]
-    cmd += ["--agent", effective_agent]
-    # opencode はエージェント動作でカレントにファイルを書くことがあるため、
-    # 使い捨ての作業ディレクトリに隔離する（生成物の repo 汚染を防ぐ）。
-    scratch = config.OUTPUT / ".opencode_scratch"
-    scratch.mkdir(parents=True, exist_ok=True)
-    # ヘッドレス(無人)実行では build エージェントの "ask" 権限(doom_loop /
-    # external_directory 等)が応答待ちでブロックし、タイムアウトまでハングすることがある。
-    # この使い捨て scratch にスコープ限定の設定を置き、権限を all-allow にして
-    # 権限プロンプトで止まらないようにする（ユーザーのグローバル opencode 設定は変更しない）。
-    #
-    # 加えて doci-write という最小エージェントを定義する。既定の build エージェントは
-    # コーディングアシスタント用のフルシステムプロンプト（ツール定義・スキル一覧・
-    # グローバル CLAUDE.md 等、約8-10KB）を毎回上乗せするが、本用途は「JSON1個を
-    # テキスト生成させるだけ」でありファイル編集・bash実行等のツール能力は不要。
-    # prompt は空文字だと既定プロンプトへフォールバックする恐れがあるため半角スペース1つにする。
-    (scratch / "opencode.json").write_text(
-        json.dumps(
-            {
-                "$schema": "https://opencode.ai/config.json",
-                "permission": {"*": "allow"},
-                "agent": {
-                    "doci-write": {
-                        "mode": "primary",
-                        "prompt": " ",
-                        "tools": {"*": False},
-                    }
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    cmd += ["--print-logs", "--log-level", "ERROR", "--dir", str(scratch), prompt]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=_write_timeout(timeout))
-    if proc.returncode != 0:
-        raise RuntimeError(f"opencode failed (rc={proc.returncode}): {proc.stderr[:500]}")
-    return proc.stdout
-
-
-def _opencode_cli_model(model: str) -> str:
-    """OpenCode CLIのagent-only設定を補助段でも維持する。"""
-    candidate = config.OPENCODE_MODEL or ("" if config.OPENCODE_AGENT else model)
-    return _validate_opencode_cli_model(candidate)
-
-
-def _validate_opencode_cli_model(model: str) -> str:
-    """OpenCode CLIへClaudeプロバイダを暗黙に渡さない。"""
-    if model.startswith(("claude-", "anthropic/", "opencode-go/claude-")):
-        raise RuntimeError(
-            "TEXT_BACKEND=opencode ではClaudeモデルを使えません。"
-            " OPENCODE_MODELまたは段別モデルをOpenCode対応値へ変更してください"
-        )
-    return model
-
-
-def _opencode_cli_aux_model(model: str, *, explicit: bool) -> str:
-    """補助段は段別モデルを優先し、未指定時だけ既存CLI設定を使う。"""
-    if explicit:
-        return _validate_opencode_cli_model(model)
-    return _opencode_cli_model(model)
 
 
 def _dispatch(prompt: str, timeout: int | float | None = None) -> str:
     backend = config.TEXT_BACKEND
-    model = config.TEXT_MODEL
-    if backend == "claude_cli":
-        if timeout is None:
-            return _run_claude_cli(prompt, model)
-        return _run_claude_cli(prompt, model, timeout=timeout)
-    if backend == "anthropic":
-        if timeout is None:
-            return _run_anthropic(prompt, model)
-        return _run_anthropic(prompt, model, timeout=timeout)
-    if backend == "opencode_go":
-        if timeout is None:
-            return _run_opencode_go(prompt, config.OPENCODE_MODEL or model)
-        return _run_opencode_go(prompt, config.OPENCODE_MODEL or model, timeout=timeout)
-    if backend == "opencode":
-        # agent-only の既存設定では TEXT_MODEL の既定値を混ぜず、
-        # _run_opencode 側に空モデルを渡して --agent を有効にする。
-        opencode_model = _opencode_cli_model(model)
-        if timeout is None:
-            return _run_opencode(prompt, opencode_model, config.OPENCODE_AGENT)
-        return _run_opencode(
-            prompt, opencode_model, config.OPENCODE_AGENT, timeout=timeout
-        )
-    if backend == "codex":
+    if backend == "dsh":
         # 本文生成はWeb取得を必須にしない（plan/chart_bg段と同じ扱い）。
-        # timeout未指定＝無制限は他バックエンド(claude_cli等)と揃える。
-        # run_codexの既定timeout=600に暗黙で丸め込まない。
-        if timeout is None:
-            return llm.run_codex_with_fallback(
-                prompt,
-                timeout=None,
-                min_web_fetches=0,
-            )
-        return llm.run_codex_with_fallback(
+        return llm.run_text_with_fallback(
             prompt,
             timeout=timeout,
             min_web_fetches=0,
+        )
+    if backend == "claude":
+        return llm.run_claude_restricted(
+            prompt,
+            config.DSH_FALLBACK_CLAUDE_MODEL,
+            _write_timeout() if timeout is None else _write_timeout(timeout),
+            0,
         )
     raise ValueError(f"unknown TEXT_BACKEND: {backend}")
 
@@ -1629,11 +953,7 @@ def generate(
     if spec.pipeline_get("plan", config.SCRIPT_PLAN):
         from . import plan as plan_mod
 
-        if config.PLAN_BACKEND == "codex":
-            _plan_model = config.CODEX_MODEL
-        else:
-            _plan_model = config.PLAN_MODEL
-        _log(f"構成プラン ({config.PLAN_BACKEND} / {_plan_model}) …")
+        _log("構成プラン (dsh / 失敗時 claude) …")
         if not research and topic_guard:
             # researchが無いコーナー(ideology等)は、plan.topic(起承転結の実質テーマ)を
             # 執筆前にcooldown照合する。タイトルは煽り文句で言い換えられやすく文字列/意味
@@ -1860,13 +1180,12 @@ def generate(
         if used:
             _log(f"図表を {used} シーンに配置")
 
-    # 2.9) OpenCode系ファクトチェックだけを有効にした場合は、下書き後に
-    # 資料取得だけを行う。research=false の題材選定・cooldown意味は変えない。
+    # 2.9) ファクトチェックだけを有効にした場合は、下書き後に資料取得だけを行う。
+    # research=false の題材選定・cooldown意味は変えない。
     factcheck_research = research
     if (
         factcheck_enabled
         and config.SCRIPT_FACTCHECK_RESEARCH
-        and config.FACTCHECK_BACKEND in {"opencode", "opencode_go"}
         and not research_enabled
     ):
         _log(f"ファクトチェック用リサーチ ({config.FACTCHECK_BACKEND}+Web)…")
@@ -1876,8 +1195,6 @@ def generate(
                 past_topics,
                 spec,
                 backend_override=config.FACTCHECK_BACKEND,
-                model_override=config.FACTCHECK_MODEL,
-                model_explicit_override=config._FACTCHECK_MODEL_EXPLICIT,
                 focus_text=(
                     f"{script.get('title', '')}\n{script.get('narration', '')}"
                 ),
@@ -1924,10 +1241,6 @@ def generate(
                             _strip_chart_markers(corrected_subtitle)
                         )
                 script["_factcheck"] = issues
-        except factcheck.FactcheckSourcesUnavailableError:
-            _log("ファクトチェック資料がないため失敗として扱います")
-            if config.SCRIPT_FACTCHECK_REQUIRE_SOURCES:
-                raise
         except Exception as e:  # noqa: BLE001
             _log(f"ファクトチェック失敗→修正なしで続行: {e}")
 
@@ -1945,7 +1258,7 @@ def generate(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="台本生成 (OpenCode Go / qwen3.7-plus)")
+    ap = argparse.ArgumentParser(description="台本生成 (dsh)")
     ap.add_argument("--channel", help="チャンネルID（未指定時は既定チャンネル）")
     ap.add_argument("--corner", help="コーナーID")
     ap.add_argument("--date", default=_date.today().isoformat())

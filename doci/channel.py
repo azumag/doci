@@ -761,15 +761,30 @@ def load(channel_id: str, *, channels_dir: Path | None = None) -> ChannelSpec:
     )
 
 
+DISABLED_MARKER = ".disabled"
+
+
+def is_disabled(channel_id: str, *, channels_dir: Path | None = None) -> bool:
+    """`channels/<id>/.disabled` があるチャンネルは停止中とみなす。
+
+    `load()` は停止中でも従来どおり読める（障害復旧の明示指定用）。
+    一覧・全件実行など discover 経由の列挙だけを止める。
+    """
+    base = (channels_dir or (config.ROOT / "channels")).resolve()
+    return (base / channel_id / DISABLED_MARKER).is_file()
+
+
 def discover(*, channels_dir: Path | None = None) -> list[str]:
-    """channel.toml を持つチャンネル ID を安定順で列挙する。"""
+    """channel.toml を持ち、停止中(.disabled)でないチャンネル ID を安定順で列挙する。"""
     base = channels_dir or (config.ROOT / "channels")
     if not base.is_dir():
         return []
     return sorted(
         child.name
         for child in base.iterdir()
-        if child.is_dir() and (child / "channel.toml").is_file()
+        if child.is_dir()
+        and (child / "channel.toml").is_file()
+        and not (child / DISABLED_MARKER).is_file()
     )
 
 

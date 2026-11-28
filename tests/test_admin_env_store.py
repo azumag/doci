@@ -20,10 +20,10 @@ EXAMPLE_TEXT = (config.ROOT / ".env.example").read_text(encoding="utf-8")
 class ParseValueTest(unittest.TestCase):
     def test_matches_config_load_dotenv_semantics(self) -> None:
         cases = [
-            ("codex", "codex"),
-            ("  codex  ", "codex"),
-            ('"codex"', "codex"),
-            ("'codex'", "codex"),
+            ("dsh", "dsh"),
+            ("  dsh  ", "dsh"),
+            ('"dsh"', "dsh"),
+            ("'dsh'", "dsh"),
             ("0          # 1=実投稿せずログのみ", "0          # 1=実投稿せずログのみ"),
         ]
         for raw, expected in cases:
@@ -32,7 +32,7 @@ class ParseValueTest(unittest.TestCase):
 
 class EncodeValueTest(unittest.TestCase):
     def test_round_trips_ordinary_values(self) -> None:
-        for value in ("codex", "gpt-5.6-luna", "0.18", "https://example.com/v1"):
+        for value in ("dsh", "deepseek-v4.1-flash", "0.18", "https://example.com/v1"):
             encoded = env_store.encode_value(value)
             self.assertEqual(env_store.parse_value(encoded), value)
 
@@ -42,13 +42,13 @@ class EncodeValueTest(unittest.TestCase):
 
     def test_rejects_surrounding_whitespace(self) -> None:
         with self.assertRaises(env_store.EnvValueError):
-            env_store.encode_value(" codex")
+            env_store.encode_value(" dsh")
 
     def test_rejects_surrounding_quotes(self) -> None:
         with self.assertRaises(env_store.EnvValueError):
-            env_store.encode_value('"codex"')
+            env_store.encode_value('"dsh"')
         with self.assertRaises(env_store.EnvValueError):
-            env_store.encode_value("codex'")
+            env_store.encode_value("dsh'")
 
     def test_empty_value_is_accepted(self) -> None:
         # `value[:1] in "\"'"` は空文字列に対して常にTrueを返してしまうため
@@ -64,17 +64,17 @@ class ApplyPatchTest(unittest.TestCase):
         self.assertEqual(warnings, [])
 
     def test_single_key_change_touches_only_that_line(self) -> None:
-        new_text, warnings = env_store.apply_patch(EXAMPLE_TEXT, {"TEXT_BACKEND": "opencode"})
+        new_text, warnings = env_store.apply_patch(EXAMPLE_TEXT, {"TEXT_BACKEND": "claude"})
         self.assertEqual(warnings, [])
         old_lines = EXAMPLE_TEXT.splitlines()
         new_lines = new_text.splitlines()
         self.assertEqual(len(old_lines), len(new_lines))
         diffs = [i for i, (a, b) in enumerate(zip(old_lines, new_lines)) if a != b]
-        self.assertEqual(diffs, [old_lines.index("TEXT_BACKEND=codex")])
-        self.assertIn("TEXT_BACKEND=opencode", new_text)
+        self.assertEqual(diffs, [old_lines.index("TEXT_BACKEND=dsh")])
+        self.assertIn("TEXT_BACKEND=claude", new_text)
 
     def test_comment_lines_are_preserved(self) -> None:
-        new_text, _ = env_store.apply_patch(EXAMPLE_TEXT, {"TEXT_BACKEND": "opencode"})
+        new_text, _ = env_store.apply_patch(EXAMPLE_TEXT, {"TEXT_BACKEND": "claude"})
         old_comment_count = sum(1 for l in EXAMPLE_TEXT.splitlines() if l.strip().startswith("#"))
         new_comment_count = sum(1 for l in new_text.splitlines() if l.strip().startswith("#"))
         self.assertEqual(old_comment_count, new_comment_count)
@@ -89,15 +89,8 @@ class ApplyPatchTest(unittest.TestCase):
 
     def test_delete_comments_out_active_line(self) -> None:
         new_text, warnings = env_store.apply_patch(EXAMPLE_TEXT, {"TEXT_BACKEND": None})
-        self.assertIn("#TEXT_BACKEND=codex", new_text)
-        self.assertNotIn("\nTEXT_BACKEND=codex\n", new_text)
-        self.assertEqual(warnings, [])
-
-    def test_enable_commented_key_with_new_value(self) -> None:
-        new_text, warnings = env_store.apply_patch(
-            EXAMPLE_TEXT, {"CODEX_CHATGPT_ALLOW_UNTRUSTED_WEB": "1"}
-        )
-        self.assertIn("CODEX_CHATGPT_ALLOW_UNTRUSTED_WEB=1", new_text)
+        self.assertIn("#TEXT_BACKEND=dsh", new_text)
+        self.assertNotIn("\nTEXT_BACKEND=dsh\n", new_text)
         self.assertEqual(warnings, [])
 
     def test_enable_without_value_uses_commented_value(self) -> None:
@@ -120,7 +113,7 @@ class ApplyPatchTest(unittest.TestCase):
             env_store.apply_patch(EXAMPLE_TEXT, {"TEXT_BACKEND": "bad\nvalue"})
 
     def test_inline_hash_warns_because_parser_does_not_strip_it(self) -> None:
-        _, warnings = env_store.apply_patch(EXAMPLE_TEXT, {"TEXT_BACKEND": "codex # note"})
+        _, warnings = env_store.apply_patch(EXAMPLE_TEXT, {"TEXT_BACKEND": "dsh # note"})
         self.assertTrue(any("TEXT_BACKEND" in w and "#" in w for w in warnings))
 
     def test_replacing_line_with_existing_inline_comment_warns_about_loss(self) -> None:
@@ -163,29 +156,24 @@ class ValidateCandidateIsolationTest(unittest.TestCase):
     """検証サブプロセスが「継承環境」でなく「候補内容」を検証していることの確認。"""
 
     def test_inherited_process_env_does_not_leak_into_validation(self) -> None:
-        real_text = env_store.read_env_text()
-        if not real_text:
-            self.skipTest("real .env not present in this environment")
         with mock.patch.dict("os.environ", {"TEXT_BACKEND": "bogus"}):
-            result = env_store.validate_candidate(real_text)
+            result = env_store.validate_candidate("TEXT_BACKEND=dsh\n")
         self.assertTrue(result.ok, result.error)
 
     def test_bad_combination_is_rejected_with_exact_message(self) -> None:
-        # .env.example それ自体は自己完結した有効な値集合ではない(CODEX_PROVIDER=chatgpt +
-        # RESEARCH_BACKEND=codexの組み合わせがCODEX_CHATGPT_ALLOW_UNTRUSTED_WEB無しで
-        # 既に無効)。ここでは制御された最小の有効ベースに不正値を1つだけ加える。
-        minimal_valid = "TEXT_BACKEND=codex\nCODEX_PROVIDER=minimax\n"
+        # 制御された最小の有効ベースに不正値を1つだけ加える。
+        minimal_valid = "TEXT_BACKEND=dsh\n"
         result_ok = env_store.validate_candidate(minimal_valid)
         self.assertTrue(result_ok.ok, result_ok.error)
 
-        # 単純追記だと setdefault 方式で最初の行(codex)が勝ってしまうため、置換する。
-        bad = "TEXT_BACKEND=bogus\nCODEX_PROVIDER=minimax\n"
+        # 単純追記だと setdefault 方式で最初の行(dsh)が勝ってしまうため、置換する。
+        bad = "TEXT_BACKEND=bogus\n"
         result = env_store.validate_candidate(bad)
         self.assertFalse(result.ok)
         self.assertIn("TEXT_BACKEND", result.error)
 
     def test_secret_values_never_leak_into_validation_response(self) -> None:
-        bad = EXAMPLE_TEXT + "\nANTHROPIC_API_KEY=SENTINEL_ABC123\nTEXT_BACKEND=bogus\n"
+        bad = "TEXT_BACKEND=bogus\nMINIMAX_API_KEY=SENTINEL_ABC123\n"
         result = env_store.validate_candidate(bad)
         self.assertNotIn("SENTINEL_ABC123", result.error)
         self.assertNotIn("SENTINEL_ABC123", result.detail)
@@ -202,8 +190,8 @@ class SaveTest(unittest.TestCase):
         # `channels/`ディレクトリ自体はこのtempには不要。
         (self.root / "output").mkdir(parents=True)
         (self.root / ".env").write_text(
-            "TEXT_BACKEND=codex\nRESEARCH_BACKEND=codex\nFACTCHECK_BACKEND=codex\n"
-            "CHART_BG_BACKEND=codex\nPLAN_BACKEND=codex\nCODEX_PROVIDER=minimax\n",
+            "TEXT_BACKEND=dsh\nRESEARCH_BACKEND=dsh\nFACTCHECK_BACKEND=dsh\n"
+            "CHART_BG_BACKEND=dsh\n",
             encoding="utf-8",
         )
         self.root_patcher = mock.patch.object(config, "ROOT", self.root)
@@ -214,17 +202,17 @@ class SaveTest(unittest.TestCase):
         self.addCleanup(self.output_patcher.stop)
 
     def test_save_writes_validated_change(self) -> None:
-        result = env_store.save({"TEXT_BACKEND": "opencode_go"})
+        result = env_store.save({"TEXT_BACKEND": "claude"})
         self.assertTrue(result.ok, result.error)
-        self.assertIn("TEXT_BACKEND=opencode_go", (self.root / ".env").read_text(encoding="utf-8"))
+        self.assertIn("TEXT_BACKEND=claude", (self.root / ".env").read_text(encoding="utf-8"))
 
     def test_save_creates_backup_before_write(self) -> None:
         from doci.admin import safeio
 
-        env_store.save({"TEXT_BACKEND": "opencode_go"})
+        env_store.save({"TEXT_BACKEND": "claude"})
         backups = safeio.list_backups("env", "env")
         self.assertEqual(len(backups), 1)
-        self.assertIn("TEXT_BACKEND=codex", backups[0].path.read_text(encoding="utf-8"))
+        self.assertIn("TEXT_BACKEND=dsh", backups[0].path.read_text(encoding="utf-8"))
 
     def test_save_rejects_invalid_backend_and_does_not_write(self) -> None:
         before = (self.root / ".env").read_text(encoding="utf-8")
@@ -234,13 +222,13 @@ class SaveTest(unittest.TestCase):
 
     def test_stale_fingerprint_returns_409_and_does_not_write(self) -> None:
         before = (self.root / ".env").read_text(encoding="utf-8")
-        result = env_store.save({"TEXT_BACKEND": "opencode_go"}, base_fingerprint="deadbeef")
+        result = env_store.save({"TEXT_BACKEND": "claude"}, base_fingerprint="deadbeef")
         self.assertEqual(result.code, 409)
         self.assertEqual((self.root / ".env").read_text(encoding="utf-8"), before)
 
     def test_matching_fingerprint_succeeds(self) -> None:
         fp = env_store.content_fingerprint(env_store.read_env_text())
-        result = env_store.save({"TEXT_BACKEND": "opencode_go"}, base_fingerprint=fp)
+        result = env_store.save({"TEXT_BACKEND": "claude"}, base_fingerprint=fp)
         self.assertTrue(result.ok, result.error)
 
     def test_invalid_key_name_rejected(self) -> None:

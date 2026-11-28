@@ -16,8 +16,6 @@ from urllib.parse import urlsplit
 
 _KNOWN_SECRET_KEYS = frozenset(
     {
-        "ANTHROPIC_API_KEY",
-        "OPENCODE_GO_API_KEY",
         "PEXELS_API_KEY",
         "GEMINI_API_KEY",
         "OPENROUTER_API_KEY",
@@ -37,7 +35,6 @@ _PATH_KEYS = frozenset(
         "YOUTUBE_TOKEN_FILE",
         "YOUTUBE_ANALYTICS_TOKEN_FILE",
         "TIKTOK_TOKEN_FILE",
-        "OPENCODE_AUTH_FILE",
     }
 )
 

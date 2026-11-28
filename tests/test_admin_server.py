@@ -13,7 +13,7 @@ import threading
 import unittest
 from unittest import mock
 
-from doci.admin import server
+from doci.admin import code_prompt_registry as reg, server
 
 
 class AdminServerTest(unittest.TestCase):
@@ -196,7 +196,7 @@ class AdminServerCodePromptsEnabledTest(unittest.TestCase):
         payload = json.loads(res.read())
         conn.close()
         self.assertEqual(res.status, 200)
-        self.assertEqual(len(payload["code_prompts"]), 11)
+        self.assertEqual(len(payload["code_prompts"]), len(reg.REGISTRY))
 
 
 if __name__ == "__main__":

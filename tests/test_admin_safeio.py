@@ -67,10 +67,10 @@ class BackupTest(unittest.TestCase):
 
     def test_backup_copies_content(self) -> None:
         target = self.root / ".env"
-        target.write_text("TEXT_BACKEND=codex\n", encoding="utf-8")
+        target.write_text("TEXT_BACKEND=dsh\n", encoding="utf-8")
         dest = safeio.backup(target, surface="env", name="env")
         self.assertIsNotNone(dest)
-        self.assertEqual(dest.read_text(encoding="utf-8"), "TEXT_BACKEND=codex\n")
+        self.assertEqual(dest.read_text(encoding="utf-8"), "TEXT_BACKEND=dsh\n")
         self.assertTrue(str(dest).startswith(str(self.output)))
 
     def test_backup_rotation_keeps_n(self) -> None:

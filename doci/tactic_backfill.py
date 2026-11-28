@@ -32,7 +32,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
-from . import ai_text, channel, config, history, llm
+from . import channel, config, history, llm
 from .channel import ChannelSpec
 
 _SCHEMA_VERSION = 1
@@ -115,19 +115,19 @@ def _extract(narration: str, *, backend: str, timeout: int) -> dict:
 
     未対応バックエンド・JSON解析失敗はRuntimeError(呼び出し側でerror扱い)。
     """
-    if backend not in {"codex", "opencode_go"}:
+    if backend not in {"dsh", "claude"}:
         raise RuntimeError(f"未対応のバックフィル抽出バックエンドです: {backend}")
     prompt = _EXTRACT_PROMPT.format(narration=narration[:4000])
-    if backend == "codex":
-        raw = llm.run_codex_with_fallback(
+    if backend == "dsh":
+        raw = llm.run_text_with_fallback(
             prompt,
             timeout=timeout,
-            min_web_fetches=0,  # 外部Web不要。ネットワーク経路を塞ぐ
+            min_web_fetches=0,  # 外部Web不要
         )
     else:
-        raw = ai_text._run_opencode_go(
+        raw = llm.run_claude(
             prompt,
-            ai_text._opencode_go_model(config.RESEARCH_MODEL),
+            config.DSH_FALLBACK_CLAUDE_MODEL,
             timeout=timeout,
         )
     data = llm.extract_json(raw)
@@ -189,11 +189,11 @@ def run(
 ) -> dict:
     """未抽出の過去動画から施策を抽出し、JSONLへ追記する(冪等・レジューム可)。"""
     backend = backend or config.RESEARCH_BACKEND
-    if backend not in {"codex", "opencode_go"}:
+    if backend not in {"dsh", "claude"}:
         # 未対応バックエンドで45本全てにstatus=error行を残す前に一括拒否する。
         raise RuntimeError(
             f"未対応のバックフィル抽出バックエンドです: {backend}"
-            "（codex または opencode_go）"
+            "（dsh または claude）"
         )
     only = set(only_video_ids or ())
     previous = {str(row.get("video_id") or ""): row for row in _read_backfill(spec)}
@@ -331,7 +331,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--backend",
-        choices=("codex", "opencode_go"),
+        choices=("dsh", "claude"),
         default=None,
         help="LLMバックエンド(既定はRESEARCH_BACKEND)",
     )

@@ -561,7 +561,7 @@ class TacticIssuesTest(unittest.TestCase):
             "viewer_action": viewer_action,
             "youtube_creator_problem": "過去の課題",
             "status": status,
-            "backend": "codex",
+            "backend": "dsh",
             "error": "",
         }
 

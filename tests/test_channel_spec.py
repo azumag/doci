@@ -893,6 +893,31 @@ analytics_token = "youtube_token.json"
         with patch.dict(os.environ, {"DOCI_CHANNEL": "two"}):
             self.assertEqual(channel.default_channel(channels_dir=self.channels_dir), "two")
 
+    def test_discover_excludes_disabled_channel_but_load_still_works(self) -> None:
+        self._write_channel("active")
+        stopped = self._write_channel("stopped")
+        (stopped / ".disabled").write_text("", encoding="utf-8")
+
+        self.assertEqual(channel.discover(channels_dir=self.channels_dir), ["active"])
+        self.assertTrue(channel.is_disabled("stopped", channels_dir=self.channels_dir))
+        self.assertFalse(channel.is_disabled("active", channels_dir=self.channels_dir))
+        # 明示指定の障害復旧経路は停止中でも従来どおり動く。
+        self.assertEqual(
+            channel.load("stopped", channels_dir=self.channels_dir).id, "stopped"
+        )
+        self.assertEqual(
+            channel.default_channel(channels_dir=self.channels_dir), "active"
+        )
+
+    def test_discover_empty_when_all_channels_disabled(self) -> None:
+        for channel_id in ("one", "two"):
+            root = self._write_channel(channel_id)
+            (root / ".disabled").write_text("", encoding="utf-8")
+
+        self.assertEqual(channel.discover(channels_dir=self.channels_dir), [])
+        with self.assertRaisesRegex(channel.ChannelConfigError, "no channels"):
+            channel.default_channel(channels_dir=self.channels_dir)
+
 
 if __name__ == "__main__":
     unittest.main()

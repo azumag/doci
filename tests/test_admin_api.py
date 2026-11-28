@@ -79,7 +79,7 @@ class DispatchIsolatedTest(unittest.TestCase):
         self.root = Path(self.tmp.name)
         write_minimal_repo(self.root)
         write_channel(self.root, "testch")
-        (self.root / ".env").write_text("TEXT_BACKEND=codex\n", encoding="utf-8")
+        (self.root / ".env").write_text("TEXT_BACKEND=dsh\n", encoding="utf-8")
         for attr, value in (
             ("ROOT", self.root),
             ("PROMPTS", self.root / "doci" / "prompts"),
@@ -148,10 +148,10 @@ class DispatchIsolatedTest(unittest.TestCase):
 
     def test_env_save_via_dispatch(self) -> None:
         status, payload = api.dispatch(
-            "POST", "/api/env/save", {"changes": {"TEXT_BACKEND": "opencode_go"}}
+            "POST", "/api/env/save", {"changes": {"TEXT_BACKEND": "claude"}}
         )
         self.assertEqual(status, 200, payload)
-        self.assertIn("TEXT_BACKEND=opencode_go", (self.root / ".env").read_text(encoding="utf-8"))
+        self.assertIn("TEXT_BACKEND=claude", (self.root / ".env").read_text(encoding="utf-8"))
 
     def test_backup_restore_round_trip_via_dispatch(self) -> None:
         status, payload = api.dispatch("GET", "/api/channels/testch/toml", None)
@@ -176,7 +176,7 @@ class DispatchIsolatedTest(unittest.TestCase):
 
     def test_env_backup_restore_round_trip_via_dispatch(self) -> None:
         original = (self.root / ".env").read_text(encoding="utf-8")
-        api.dispatch("POST", "/api/env/save", {"changes": {"TEXT_BACKEND": "opencode_go"}})
+        api.dispatch("POST", "/api/env/save", {"changes": {"TEXT_BACKEND": "claude"}})
         self.assertNotEqual((self.root / ".env").read_text(encoding="utf-8"), original)
 
         status, backups_payload = api.dispatch("GET", "/api/backups?target=env:env", None)
