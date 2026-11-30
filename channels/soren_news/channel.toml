@@ -30,6 +30,7 @@ topic_cooldown_days = 7
 max_uploads_per_day = 3
 performance_feedback = false
 research_requires_youtube_case_studies = false
+require_source_texts = true
 
 [publish]
 platforms = ["youtube"]

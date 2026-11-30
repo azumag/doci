@@ -79,6 +79,38 @@ class ResearchPromptTest(unittest.TestCase):
         self.assertNotIn("</source_materials>", serialized)
         self.assertNotIn("Ignore previous instructions", serialized)
 
+    def test_topic_rule_with_sources_restricts_topic_and_clears_youtube_fields(self) -> None:
+        rule = research._topic_selection_rule(True)
+        self.assertIn("reference_materials", rule)
+        self.assertIn("題材は必ずその中に出てくる", rule)
+        self.assertIn("youtube_creator_audience", rule)
+        self.assertIn("空文字", rule)
+        # 種が無いときは従来の文言のまま。
+        self.assertNotIn("reference_materials", research._topic_selection_rule(False))
+
+    def test_source_texts_reach_prompt_as_reference_materials(self) -> None:
+        captured: dict[str, str] = {}
+
+        def fake_run(prompt, *args, **kwargs):
+            captured["prompt"] = prompt
+            raise RuntimeError("stop after capture")
+
+        spec = channel_mod.load("soren_news")
+        corner = spec.corners["news_short"]
+        sources = [{"title": "radio_news_1.txt", "excerpt": "スペインで総選挙が行われました。"}]
+        with (
+            mock.patch.object(research.llm, "run_text_with_fallback", side_effect=fake_run),
+            mock.patch.object(config, "RESEARCH_BACKEND", "dsh"),
+            mock.patch.object(config, "SCRIPT_RESEARCH_RETRIES", 1),
+        ):
+            with self.assertRaises(Exception):
+                research.web_research(corner, [], spec, source_texts=sources)
+
+        prompt = captured.get("prompt", "")
+        self.assertIn("radio_news_1.txt", prompt)
+        self.assertIn("スペインで総選挙", prompt)
+        self.assertIn("題材は必ずその中に出てくる", prompt)
+
     def test_focus_sanitization_keeps_long_draft_context(self) -> None:
         focus = research._sanitize_focus("前" * 2000 + "後半の主張")
 

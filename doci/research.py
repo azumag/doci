@@ -1093,6 +1093,21 @@ def _is_official_youtube_source(url: str) -> bool:
     )
 
 
+def _topic_selection_rule(has_source_texts: bool) -> str:
+    if not has_source_texts:
+        return "1. このコーナーに合う、具体的で語り甲斐のある題材を1つ選ぶ（抽象概念そのものでなく、出来事・人物・制度・数字に落ちるもの）。"
+    return (
+        "1. <source_materials> の reference_materials は、きょうのニュース原稿（話し言葉の独白）です。"
+        "題材は必ずその中に出てくる出来事・制度・人物から1つ選ぶ（reference_materials に無い題材は選ばない）。"
+        "最近すでに扱った題材と重なる出来事は避け、別の出来事を選ぶ。\n"
+        "   - 原稿は題材を選ぶための種にすぎない。独白の意見・感想を事実として採用せず、"
+        "原稿自体を source_url にしない。facts は必ず web_search / web_fetch で確認した一次資料・公式発表・報道に基づける。\n"
+        "   - このコーナーはYouTube運用の企画ではない。youtube_creator_audience / youtube_creator_problem / "
+        "viewer_action / gap_* / publication_timing_* は空文字（publication_timing_sample_scope と "
+        "publication_timing_conclusion_status は not_applicable）にする。"
+    )
+
+
 def _needs_youtube_case_studies(channel_guidance: str) -> bool:
     # 誤検知しうる推定フォールバック。pipeline.research_requires_youtube_case_studies明示時はそちらが優先(web_research参照)。
     guidance = channel_guidance.casefold()
@@ -1138,8 +1153,9 @@ def web_research(
     focus_text: str = "",
     require_youtube_examples: bool | None = None,
     require_structured_novelty: bool = False,
+    source_texts: list[dict[str, str]] | None = None,
 ) -> dict | None:
-    """題材選定＋Web裏取り。不正JSON等は再試行し、尽きたら例外（呼び出し側がリサーチ無しで続行）。"""
+    """題材選定＋Web裏取り。source_texts があれば、その中の出来事から題材を選ぶ。不正JSON等は再試行し、尽きたら例外（呼び出し側がリサーチ無しで続行）。"""
     past = "、".join(past_topics[-20:]) if past_topics else "（まだありません）"
     backend = backend_override or config.RESEARCH_BACKEND
     if backend not in {"dsh", "claude"}:
@@ -1210,9 +1226,11 @@ def web_research(
             "1. 既存台本の主張を題材として扱い、新しい題材を選び直さない。"
             "topic は既存台本のタイトルまたは主題をそのまま記録し、facts は台本本文の主張に直接関係するものだけにする。"
             if focus_text
-            else "1. このコーナーに合う、具体的で語り甲斐のある題材を1つ選ぶ（抽象概念そのものでなく、出来事・人物・制度・数字に落ちるもの）。"
+            else _topic_selection_rule(bool(source_texts))
         ),
-        external_materials=_external_materials_json(video_candidates, []),
+        external_materials=_external_materials_json(
+            video_candidates, list(source_texts or [])
+        ),
     )
     last_err: Exception | None = None
     policy_err: PublicationTimingPolicyViolation | None = None
