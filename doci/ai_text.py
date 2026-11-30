@@ -911,6 +911,7 @@ def generate(
     topic_guard: Callable[[str], None] | None = None,
     topic_metadata_guard: Callable[[dict], None] | None = None,
     recent_openings: list[str] | None = None,
+    source_texts: list[dict[str, str]] | None = None,
 ) -> dict:
     from . import research as research_mod
 
@@ -930,6 +931,7 @@ def generate(
                 past_topics,
                 spec,
                 require_structured_novelty=True,
+                source_texts=source_texts,
             )
             if research:
                 _log(f"題材: {research.get('topic', '')} / 裏取り事実 {len(research.get('facts', []))}件")

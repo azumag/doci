@@ -104,6 +104,47 @@ class RunDailyCliTest(unittest.TestCase):
         self.assertEqual(summary["channels"][0]["status"], "skipped")
         self.assertIn("過去30日以内", summary["channels"][0]["reason"])
 
+    def test_load_source_files_builds_reference_materials(self) -> None:
+        import argparse
+        import tempfile
+        from pathlib import Path
+
+        ap = argparse.ArgumentParser()
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "news_1.txt"
+            path.write_text("  スペインの総選挙  \n", encoding="utf-8")
+            sources = run_daily._load_source_files([str(path)], ap)
+            empty = Path(td) / "empty.txt"
+            empty.write_text(" \n", encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    run_daily._load_source_files([str(empty)], ap)
+                with self.assertRaises(SystemExit):
+                    run_daily._load_source_files([str(Path(td) / "missing.txt")], ap)
+
+        self.assertEqual(
+            sources, [{"title": "news_1.txt", "excerpt": "スペインの総選挙"}]
+        )
+
+    def test_run_once_refuses_channel_that_requires_source_without_it(self) -> None:
+        spec = SimpleNamespace(
+            id="needs_seed",
+            pipeline_get=lambda key, default=None: True
+            if key == "require_source_texts"
+            else default,
+        )
+        with self.assertRaisesRegex(ValueError, "--source-file"):
+            run_daily._run_once(spec, "2026-07-17", None, False, 0, {})
+
+    def test_run_passes_source_texts_only_when_given(self) -> None:
+        spec = SimpleNamespace(id="alpha")
+        with patch.object(run_daily, "_run_once", return_value={"ok": 1}) as once:
+            run_daily.run(spec, "2026-07-17", None, False, 0)
+            self.assertNotIn("source_texts", once.call_args.kwargs)
+            sources = [{"title": "a", "excerpt": "b"}]
+            run_daily.run(spec, "2026-07-17", None, False, 0, source_texts=sources)
+            self.assertEqual(once.call_args.kwargs["source_texts"], sources)
+
     def test_run_cancels_active_reservation_when_production_fails(self) -> None:
         spec = SimpleNamespace(id="alpha")
         state = {

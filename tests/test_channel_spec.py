@@ -224,6 +224,28 @@ research_requires_youtube_case_studies = "yes"
         ):
             channel.load("sample", channels_dir=self.channels_dir)
 
+    def test_rejects_non_boolean_require_source_texts(self) -> None:
+        self._write_channel(
+            toml="""\
+[channel]
+id = "sample"
+name = "Sample"
+[corners.main]
+label = "Main"
+persona = "prompts/persona.md"
+corner = "prompts/corner.md"
+voice = "narrator"
+[pipeline]
+require_source_texts = "yes"
+"""
+        )
+        with self.assertRaisesRegex(channel.ChannelConfigError, "require_source_texts"):
+            channel.load("sample", channels_dir=self.channels_dir)
+
+    def test_soren_news_requires_source_texts(self) -> None:
+        spec = channel.load("soren_news")
+        self.assertIs(spec.pipeline_get("require_source_texts"), True)
+
     def test_loads_research_requires_youtube_case_studies_override(self) -> None:
         self._write_channel(
             toml="""\

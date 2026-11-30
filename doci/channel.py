@@ -184,6 +184,7 @@ _PIPELINE_KEYS = {
     "topic_cooldown_days",
     "performance_feedback",
     "research_requires_youtube_case_studies",
+    "require_source_texts",
     "title_pattern_check",
     "narration_opening_guard",
     "narration_pattern_check",
@@ -669,6 +670,11 @@ def load(channel_id: str, *, channels_dir: Path | None = None) -> ChannelSpec:
         raise ChannelConfigError(
             "pipeline.research_requires_youtube_case_studies must be a boolean"
         )
+    require_source_texts = pipeline.get("require_source_texts")
+    if require_source_texts is not None and not isinstance(
+        require_source_texts, bool
+    ):
+        raise ChannelConfigError("pipeline.require_source_texts must be a boolean")
     youtube_auto_playlist = pipeline.get("youtube_auto_playlist")
     if youtube_auto_playlist is not None and not isinstance(youtube_auto_playlist, bool):
         raise ChannelConfigError("pipeline.youtube_auto_playlist must be a boolean")

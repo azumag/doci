@@ -340,7 +340,14 @@ def _run_once(
     do_upload: bool,
     video_scenes: int,
     reservation_state: dict,
+    source_texts: list[dict[str, str]] | None = None,
 ) -> dict:
+    if spec.pipeline_get("require_source_texts", False) and not source_texts:
+        # 題材の種が無いまま研究に任せると、無関係な題材を公開してしまう。
+        # 予約・生成の前に止める(fail-closed)。
+        raise ValueError(
+            f"チャンネル {spec.id} は --source-file(題材の種)が必須です"
+        )
     real_publish = _real_publish_requested(do_upload)
     if corner_key and corner_key not in spec.corners:
         raise ValueError(f"unknown corner for channel {spec.id}: {corner_key}")
@@ -493,6 +500,7 @@ def _run_once(
         topic_guard=reserve_selected_topic,
         topic_metadata_guard=capture_topic_metadata,
         recent_openings=recent_openings_for_prompt,
+        source_texts=source_texts,
     )
     _apply_title_pattern_check(
         spec, script, recent_titles_for_prompt, cooldown_days
@@ -990,8 +998,11 @@ def run(
     corner_key: str | None,
     do_upload: bool,
     video_scenes: int,
+    source_texts: list[dict[str, str]] | None = None,
 ) -> dict:
     reservation_state: dict = {}
+    # 既存の呼び出し形(末尾の位置引数=reservation_state)を保つため、指定時だけ渡す。
+    extra = {"source_texts": source_texts} if source_texts else {}
     try:
         return _run_once(
             spec,
@@ -1000,6 +1011,7 @@ def run(
             do_upload,
             video_scenes,
             reservation_state,
+            **extra,
         )
     except BaseException as exc:
         reason = f"{type(exc).__name__}: {str(exc)[:400]}"
@@ -1130,6 +1142,23 @@ def _run_all_channels(
     return summary, 0 if (succeeded or skipped) else 1
 
 
+def _load_source_files(
+    paths: list[str], ap: argparse.ArgumentParser
+) -> list[dict[str, str]]:
+    """--source-file を読み、research の reference_materials 形式にする。"""
+    sources: list[dict[str, str]] = []
+    for raw in paths:
+        path = Path(raw)
+        try:
+            text = path.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError) as exc:
+            ap.error(f"--source-file を読めません: {raw} ({exc})")
+        if not text:
+            ap.error(f"--source-file が空です: {raw}")
+        sources.append({"title": path.name, "excerpt": text})
+    return sources
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="doci 日次生成")
     target = ap.add_mutually_exclusive_group()
@@ -1154,6 +1183,13 @@ def main() -> int:
         help="指定が無ければチャンネル履歴の前回と交互",
     )
     ap.add_argument("--date", default=_date.today().isoformat())
+    ap.add_argument(
+        "--source-file",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="題材の種にするニュース原稿(UTF-8テキスト)。複数回指定可。--channel 指定時のみ有効",
+    )
     ap.add_argument("--no-upload", action="store_true", help="生成のみ（アップロードしない）")
     ap.add_argument("--video-scenes", type=int, default=config.MINIMAX_VIDEO_SCENES)
     ap.add_argument(
@@ -1191,6 +1227,8 @@ def main() -> int:
     if args.all_channels:
         if args.corner:
             ap.error("--corner は --all-channels と同時に指定できません")
+        if args.source_file:
+            ap.error("--source-file は --all-channels と同時に指定できません")
         result, exit_code = _run_all_channels(
             args.date,
             do_upload=not args.no_upload,
@@ -1198,6 +1236,7 @@ def main() -> int:
         )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return exit_code
+    source_texts = _load_source_files(args.source_file, ap)
     try:
         spec = channel.load(args.channel or channel.default_channel())
         if channel.is_disabled(spec.id):
@@ -1212,6 +1251,7 @@ def main() -> int:
             args.corner,
             do_upload=not args.no_upload,
             video_scenes=args.video_scenes,
+            source_texts=source_texts,
         )
     except history.TopicCooldownSkip as exc:
         print(
