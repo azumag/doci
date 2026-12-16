@@ -1265,7 +1265,10 @@ def video_retention_curves(
     `totalSegmentImpressions`も各点へ保存する。動画固有と確認済みの理由
     （プライバシー閾値等）だけ
     `failed_by_video` へ記録して継続する。`invalidFilters` 等のリクエスト構造
-    不備や 401/403/429/5xx・ネットワーク障害は全体障害として即時 raise する。
+    不備や 401/403/429 は全動画に共通するため全体障害として即時 raise する。
+    5xx・ネットワーク障害は動画ごとに bounded retry し、それでも失敗した動画は
+    `failed_by_video` へ記録して他動画の取得を続ける。全動画が 5xx・ネットワーク
+    障害で失敗した場合に限り、サービス全体の障害として最後のエラーを raise する。
     Shorts等でAPIがデータを返さない場合は空のまま（欠落を0や「なし」と断定
     しない fail-closed）。応答に欠落・変換不能・非有限・範囲外の観測点や
     同一経過位置の異なる値が1件でもあれば、残りの点だけで曲線を作らず、
@@ -1327,31 +1330,99 @@ def video_retention_curves(
         if include_segment_impressions
         else "audienceWatchRatio"
     )
+    # 5xx・ネットワーク断は1動画の失敗で残りの動画ごと全滅させない。
+    # 2026-12 に YouTube 側 backendError (HTTP 500) が数日以上にわたり全動画で
+    # 観測され、単一リクエストの即時 raise が全 corner の維持率カーブを長期間
+    # 欠損させた。backendError はリクエスト単位では間欠的に成功することがある
+    # ため bounded retry を行い、それでも失敗する動画は failed_by_video へ記録
+    # して他動画の取得を続ける。全動画が transient 系で失敗したときだけ従来
+    # どおり全体障害として raise する（本当のサービス停止を部分欠損と誤認しない）。
+    transient_attempts = 3
+
+    def _query_retention(filters: str):
+        return (
+            service.reports()
+            .query(
+                ids="channel==MINE",
+                startDate=start_date,
+                endDate=end_date,
+                metrics=metrics,
+                dimensions="elapsedVideoTimeRatio",
+                filters=filters,
+                maxResults=100,
+            )
+            .execute()
+        )
+
+    def _transient_error_detail(exc: BaseException) -> str:
+        if isinstance(exc, HttpError):
+            reason = _http_reason(exc) or "unknown"
+            return f"HTTP {exc.resp.status}: {reason}"
+        return f"{type(exc).__name__}: ネットワーク障害"
+
+    # ネットワーク層と確認できる例外だけを retry 対象にする allow-list。
+    # TypeError 等の実装バグまで「ネットワーク障害」として握りつぶすと
+    # 原因究明を妨げるため、未知の例外は従来どおり素通りで raise させる。
+    import http.client
+    import ssl as _ssl
+
+    network_error_types: tuple[type[BaseException], ...] = (
+        ConnectionError,
+        TimeoutError,
+        _ssl.SSLError,
+        http.client.HTTPException,
+    )
+    try:
+        import httplib2
+
+        network_error_types = network_error_types + (httplib2.HttpLib2Error,)
+    except ImportError:  # httplib2 は google-api-python-client の同梱依存
+        pass
+
+    # 全体障害でも早期打ち切りはしない。連続失敗を根拠に途中で raise すると、
+    # それまでに取得済みの部分成功データごと失われ、本関数の目的（動画ごとの
+    # 部分成功を保持する）を損なう。YouTube 側の障害が動画単位で部分発生する
+    # 可能性を排除できないため、outage の判断は「全動画が失敗した」場合に限る。
+    # 真の全体障害では動画数 x retry 分の待ち時間がかかるが、backoff は
+    # 1+2 秒/動画に bounded であり、バッチ用途では部分欠損より高くつかない。
+
+    transient_failures = 0
+    last_transient_error: BaseException | None = None
     for video_id in ids:
         filters = f"video=={video_id}"
         if subscribed_status is not None:
             filters += f";subscribedStatus=={subscribed_status}"
-        try:
-            data = (
-                service.reports()
-                .query(
-                    ids="channel==MINE",
-                    startDate=start_date,
-                    endDate=end_date,
-                    metrics=metrics,
-                    dimensions="elapsedVideoTimeRatio",
-                    filters=filters,
-                    maxResults=100,
-                )
-                .execute()
-            )
-        except HttpError as exc:
-            status = exc.resp.status
-            reason = _http_reason(exc)
-            if status in (400, 404) and reason in video_specific_reasons:
-                failed_by_video[video_id] = f"HTTP {status}: {reason}"
+        data = None
+        transient_error: BaseException | None = None
+        for attempt in range(transient_attempts):
+            try:
+                data = _query_retention(filters)
+                transient_error = None
+                break
+            except HttpError as exc:
+                status = exc.resp.status
+                reason = _http_reason(exc)
+                if status in (400, 404) and reason in video_specific_reasons:
+                    failed_by_video[video_id] = f"HTTP {status}: {reason}"
+                    transient_error = None
+                    break
+                if status < 500:
+                    # 401/403/429 や invalidFilters 等のリクエスト構造不備は
+                    # 全動画に共通するため、従来どおり全体障害として即時 raise。
+                    raise
+                transient_error = exc
+            except network_error_types as exc:
+                transient_error = exc
+            if attempt + 1 < transient_attempts:
+                time.sleep(2**attempt)
+        if data is None:
+            if transient_error is None:
+                # 動画固有の失敗として記録済み。
                 continue
-            raise
+            transient_failures += 1
+            last_transient_error = transient_error
+            failed_by_video[video_id] = _transient_error_detail(transient_error)
+            continue
         raw_headers = data.get("columnHeaders", [])
         if not isinstance(raw_headers, list) or any(
             not isinstance(header, dict) for header in raw_headers
@@ -1456,6 +1527,15 @@ def video_retention_curves(
                 failed_by_video[video_id] = invalid_reason
                 continue
             by_video[video_id] = unique_points
+    if (
+        last_transient_error is not None
+        and not by_video
+        and transient_failures == len(ids)
+    ):
+        # 全動画が 5xx・ネットワーク断で失敗した場合は部分欠損ではなく
+        # サービス全体の障害とみなし、従来どおり呼び出し側の fail-closed
+        # ハンドリングへ委ねる。
+        raise last_transient_error
     return by_video, failed_by_video
 
 

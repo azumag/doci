@@ -1496,6 +1496,191 @@ class YouTubeSearchTest(unittest.TestCase):
         self.assertEqual(curves, {})
         self.assertEqual(failed, {})
 
+    def test_video_retention_curves_backend_error_degrades_per_video(self) -> None:
+        """2026-12 観測の YouTube backendError(500): 1動画の恒久的500で
+        残り動画のカーブまで失われないこと。"""
+        reports = mock.Mock()
+        backend_error = _google_http_error(500, "backendError")
+        ok_page = {
+            "columnHeaders": [
+                {"name": "elapsedVideoTimeRatio"},
+                {"name": "audienceWatchRatio"},
+            ],
+            "rows": [["0.5", 0.60]],
+        }
+        reports.query.return_value.execute.side_effect = [
+            backend_error,
+            backend_error,
+            backend_error,
+            ok_page,
+        ]
+        service = mock.Mock()
+        service.reports.return_value = reports
+        with (
+            mock.patch.object(youtube, "_load_credentials", return_value=object()),
+            mock.patch("googleapiclient.discovery.build", return_value=service),
+            mock.patch("time.sleep"),
+        ):
+            curves, failed = youtube.video_retention_curves(
+                ["bad-id", "ok-id"],
+                start_date="2026-07-01",
+                end_date="2026-07-26",
+            )
+        self.assertEqual(curves, {"ok-id": [{"elapsed_ratio": 0.5, "watch_ratio": 0.60}]})
+        self.assertIn("bad-id", failed)
+        self.assertIn("500", failed["bad-id"])
+        self.assertEqual(reports.query.call_count, 4)
+
+    def test_video_retention_curves_retries_transient_backend_error(self) -> None:
+        """間欠的な500はbounded retryで回復し、失敗記録を残さない。"""
+        reports = mock.Mock()
+        backend_error = _google_http_error(500, "backendError")
+        ok_page = {
+            "columnHeaders": [
+                {"name": "elapsedVideoTimeRatio"},
+                {"name": "audienceWatchRatio"},
+            ],
+            "rows": [["0.5", 0.60]],
+        }
+        reports.query.return_value.execute.side_effect = [backend_error, ok_page]
+        service = mock.Mock()
+        service.reports.return_value = reports
+        with (
+            mock.patch.object(youtube, "_load_credentials", return_value=object()),
+            mock.patch("googleapiclient.discovery.build", return_value=service),
+            mock.patch("time.sleep") as sleep_mock,
+        ):
+            curves, failed = youtube.video_retention_curves(
+                ["ok-id"],
+                start_date="2026-07-01",
+                end_date="2026-07-26",
+            )
+        self.assertEqual(curves, {"ok-id": [{"elapsed_ratio": 0.5, "watch_ratio": 0.60}]})
+        self.assertEqual(failed, {})
+        self.assertEqual(reports.query.call_count, 2)
+        sleep_mock.assert_called_once_with(1)
+
+    def test_video_retention_curves_all_backend_errors_raise_as_outage(self) -> None:
+        """全動画が500で失敗する場合は部分欠損でなく全体障害としてraiseする。"""
+        reports = mock.Mock()
+        backend_error = _google_http_error(500, "backendError")
+        reports.query.return_value.execute.side_effect = backend_error
+        service = mock.Mock()
+        service.reports.return_value = reports
+        with (
+            mock.patch.object(youtube, "_load_credentials", return_value=object()),
+            mock.patch("googleapiclient.discovery.build", return_value=service),
+            mock.patch("time.sleep"),
+        ):
+            with self.assertRaises(HttpError):
+                youtube.video_retention_curves(
+                    ["a", "b"],
+                    start_date="2026-07-01",
+                    end_date="2026-07-26",
+                )
+        # 2動画 x 3 attempts
+        self.assertEqual(reports.query.call_count, 6)
+
+    def test_video_retention_curves_network_error_degrades_per_video(self) -> None:
+        """ネットワーク層の切断も1動画の失敗に閉じ込め、他動画は取得する。"""
+        reports = mock.Mock()
+        ok_page = {
+            "columnHeaders": [
+                {"name": "elapsedVideoTimeRatio"},
+                {"name": "audienceWatchRatio"},
+            ],
+            "rows": [["0.5", 0.60]],
+        }
+        reports.query.return_value.execute.side_effect = [
+            ConnectionResetError("reset by peer"),
+            ConnectionResetError("reset by peer"),
+            ConnectionResetError("reset by peer"),
+            ok_page,
+        ]
+        service = mock.Mock()
+        service.reports.return_value = reports
+        with (
+            mock.patch.object(youtube, "_load_credentials", return_value=object()),
+            mock.patch("googleapiclient.discovery.build", return_value=service),
+            mock.patch("time.sleep"),
+        ):
+            curves, failed = youtube.video_retention_curves(
+                ["bad-id", "ok-id"],
+                start_date="2026-07-01",
+                end_date="2026-07-26",
+            )
+        self.assertEqual(curves, {"ok-id": [{"elapsed_ratio": 0.5, "watch_ratio": 0.60}]})
+        self.assertIn("bad-id", failed)
+
+    def test_video_retention_curves_preserves_successes_before_failure_streak(self) -> None:
+        """成功済みの動画がある状態で後続が連続失敗しても raise せず、
+        取得済みの部分成功データを保持する（Claude review HIGH 指摘の経路）。"""
+        reports = mock.Mock()
+        backend_error = _google_http_error(500, "backendError")
+        ok_page = {
+            "columnHeaders": [
+                {"name": "elapsedVideoTimeRatio"},
+                {"name": "audienceWatchRatio"},
+            ],
+            "rows": [["0.5", 0.60]],
+        }
+        reports.query.return_value.execute.side_effect = [
+            ok_page,
+            ok_page,
+            backend_error,
+            backend_error,
+            backend_error,
+            backend_error,
+            backend_error,
+            backend_error,
+            backend_error,
+            backend_error,
+            backend_error,
+        ]
+        service = mock.Mock()
+        service.reports.return_value = reports
+        with (
+            mock.patch.object(youtube, "_load_credentials", return_value=object()),
+            mock.patch("googleapiclient.discovery.build", return_value=service),
+            mock.patch("time.sleep"),
+        ):
+            curves, failed = youtube.video_retention_curves(
+                ["ok-1", "ok-2", "bad-1", "bad-2", "bad-3"],
+                start_date="2026-07-01",
+                end_date="2026-07-26",
+            )
+        # raise されず、成功2件は保持される
+        self.assertEqual(
+            curves,
+            {
+                "ok-1": [{"elapsed_ratio": 0.5, "watch_ratio": 0.60}],
+                "ok-2": [{"elapsed_ratio": 0.5, "watch_ratio": 0.60}],
+            },
+        )
+        self.assertEqual(sorted(failed), ["bad-1", "bad-2", "bad-3"])
+        # 2成功 + 3動画 x 3 attempts
+        self.assertEqual(reports.query.call_count, 11)
+
+    def test_video_retention_curves_unexpected_exception_propagates(self) -> None:
+        """ネットワーク層と確認できない例外（実装バグ等）はretryせず素通りでraiseする。"""
+        reports = mock.Mock()
+        reports.query.return_value.execute.side_effect = TypeError("bug")
+        service = mock.Mock()
+        service.reports.return_value = reports
+        with (
+            mock.patch.object(youtube, "_load_credentials", return_value=object()),
+            mock.patch("googleapiclient.discovery.build", return_value=service),
+            mock.patch("time.sleep") as sleep_mock,
+        ):
+            with self.assertRaises(TypeError):
+                youtube.video_retention_curves(
+                    ["a"],
+                    start_date="2026-07-01",
+                    end_date="2026-07-26",
+                )
+        self.assertEqual(reports.query.call_count, 1)
+        sleep_mock.assert_not_called()
+
     def test_video_retention_curves_rejects_whole_curve_with_invalid_row(self) -> None:
         """issue #125/#149: 不正点だけを捨てて部分曲線を返さない。"""
         reports = mock.Mock()
