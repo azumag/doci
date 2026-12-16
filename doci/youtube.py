@@ -1360,7 +1360,34 @@ def video_retention_curves(
             return f"HTTP {exc.resp.status}: {reason}"
         return f"{type(exc).__name__}: ネットワーク障害"
 
+    # ネットワーク層と確認できる例外だけを retry 対象にする allow-list。
+    # TypeError 等の実装バグまで「ネットワーク障害」として握りつぶすと
+    # 原因究明を妨げるため、未知の例外は従来どおり素通りで raise させる。
+    import http.client
+    import ssl as _ssl
+
+    network_error_types: tuple[type[BaseException], ...] = (
+        ConnectionError,
+        TimeoutError,
+        _ssl.SSLError,
+        http.client.HTTPException,
+    )
+    try:
+        import httplib2
+
+        network_error_types = network_error_types + (httplib2.HttpLib2Error,)
+    except ImportError:  # httplib2 は google-api-python-client の同梱依存
+        pass
+
+    # 全体障害の早期検知。真の outage では全動画が失敗するため、連続して
+    # 3動画が全 retry に失敗した時点で残り動画を試さず raise する。
+    # 動画固有応答（400/404）はサービスが応答している証拠なので streak を
+    # リセットする。閾値なしに全動画を retry すると、動画数の多いチャンネルで
+    # 全体障害の検知まで数分ブロックし、cron の実行時間制限と衝突しうる。
+    outage_streak_limit = 3
+
     transient_failures = 0
+    outage_streak = 0
     last_transient_error: BaseException | None = None
     for video_id in ids:
         filters = f"video=={video_id}"
@@ -1385,18 +1412,24 @@ def video_retention_curves(
                     # 全動画に共通するため、従来どおり全体障害として即時 raise。
                     raise
                 transient_error = exc
-            except Exception as exc:  # ネットワーク層の切断も同じ扱い
+            except network_error_types as exc:
                 transient_error = exc
             if attempt + 1 < transient_attempts:
                 time.sleep(2**attempt)
         if data is None:
             if transient_error is None:
-                # 動画固有の失敗として記録済み。
+                # 動画固有の失敗として記録済み。サービスは応答しているので
+                # 全体障害の streak はリセットする。
+                outage_streak = 0
                 continue
             transient_failures += 1
+            outage_streak += 1
             last_transient_error = transient_error
             failed_by_video[video_id] = _transient_error_detail(transient_error)
+            if outage_streak >= outage_streak_limit:
+                raise last_transient_error
             continue
+        outage_streak = 0
         raw_headers = data.get("columnHeaders", [])
         if not isinstance(raw_headers, list) or any(
             not isinstance(header, dict) for header in raw_headers

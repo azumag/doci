@@ -1612,6 +1612,48 @@ class YouTubeSearchTest(unittest.TestCase):
         self.assertEqual(curves, {"ok-id": [{"elapsed_ratio": 0.5, "watch_ratio": 0.60}]})
         self.assertIn("bad-id", failed)
 
+    def test_video_retention_curves_outage_raises_after_streak(self) -> None:
+        """全体障害では連続3動画の全retry失敗で残り動画を試さず早期raiseする。
+        動画数の多いチャンネルで検知まで数分ブロックする退行を防ぐ。"""
+        reports = mock.Mock()
+        backend_error = _google_http_error(500, "backendError")
+        reports.query.return_value.execute.side_effect = backend_error
+        service = mock.Mock()
+        service.reports.return_value = reports
+        with (
+            mock.patch.object(youtube, "_load_credentials", return_value=object()),
+            mock.patch("googleapiclient.discovery.build", return_value=service),
+            mock.patch("time.sleep"),
+        ):
+            with self.assertRaises(HttpError):
+                youtube.video_retention_curves(
+                    ["a", "b", "c", "d", "e"],
+                    start_date="2026-07-01",
+                    end_date="2026-07-26",
+                )
+        # 3動画 x 3 attempts で打ち切り（5動画 x 3 = 15 ではない）
+        self.assertEqual(reports.query.call_count, 9)
+
+    def test_video_retention_curves_unexpected_exception_propagates(self) -> None:
+        """ネットワーク層と確認できない例外（実装バグ等）はretryせず素通りでraiseする。"""
+        reports = mock.Mock()
+        reports.query.return_value.execute.side_effect = TypeError("bug")
+        service = mock.Mock()
+        service.reports.return_value = reports
+        with (
+            mock.patch.object(youtube, "_load_credentials", return_value=object()),
+            mock.patch("googleapiclient.discovery.build", return_value=service),
+            mock.patch("time.sleep") as sleep_mock,
+        ):
+            with self.assertRaises(TypeError):
+                youtube.video_retention_curves(
+                    ["a"],
+                    start_date="2026-07-01",
+                    end_date="2026-07-26",
+                )
+        self.assertEqual(reports.query.call_count, 1)
+        sleep_mock.assert_not_called()
+
     def test_video_retention_curves_rejects_whole_curve_with_invalid_row(self) -> None:
         """issue #125/#149: 不正点だけを捨てて部分曲線を返さない。"""
         reports = mock.Mock()
