@@ -1379,15 +1379,14 @@ def video_retention_curves(
     except ImportError:  # httplib2 は google-api-python-client の同梱依存
         pass
 
-    # 全体障害の早期検知。真の outage では全動画が失敗するため、連続して
-    # 3動画が全 retry に失敗した時点で残り動画を試さず raise する。
-    # 動画固有応答（400/404）はサービスが応答している証拠なので streak を
-    # リセットする。閾値なしに全動画を retry すると、動画数の多いチャンネルで
-    # 全体障害の検知まで数分ブロックし、cron の実行時間制限と衝突しうる。
-    outage_streak_limit = 3
+    # 全体障害でも早期打ち切りはしない。連続失敗を根拠に途中で raise すると、
+    # それまでに取得済みの部分成功データごと失われ、本関数の目的（動画ごとの
+    # 部分成功を保持する）を損なう。YouTube 側の障害が動画単位で部分発生する
+    # 可能性を排除できないため、outage の判断は「全動画が失敗した」場合に限る。
+    # 真の全体障害では動画数 x retry 分の待ち時間がかかるが、backoff は
+    # 1+2 秒/動画に bounded であり、バッチ用途では部分欠損より高くつかない。
 
     transient_failures = 0
-    outage_streak = 0
     last_transient_error: BaseException | None = None
     for video_id in ids:
         filters = f"video=={video_id}"
@@ -1418,18 +1417,12 @@ def video_retention_curves(
                 time.sleep(2**attempt)
         if data is None:
             if transient_error is None:
-                # 動画固有の失敗として記録済み。サービスは応答しているので
-                # 全体障害の streak はリセットする。
-                outage_streak = 0
+                # 動画固有の失敗として記録済み。
                 continue
             transient_failures += 1
-            outage_streak += 1
             last_transient_error = transient_error
             failed_by_video[video_id] = _transient_error_detail(transient_error)
-            if outage_streak >= outage_streak_limit:
-                raise last_transient_error
             continue
-        outage_streak = 0
         raw_headers = data.get("columnHeaders", [])
         if not isinstance(raw_headers, list) or any(
             not isinstance(header, dict) for header in raw_headers

@@ -1612,12 +1612,31 @@ class YouTubeSearchTest(unittest.TestCase):
         self.assertEqual(curves, {"ok-id": [{"elapsed_ratio": 0.5, "watch_ratio": 0.60}]})
         self.assertIn("bad-id", failed)
 
-    def test_video_retention_curves_outage_raises_after_streak(self) -> None:
-        """全体障害では連続3動画の全retry失敗で残り動画を試さず早期raiseする。
-        動画数の多いチャンネルで検知まで数分ブロックする退行を防ぐ。"""
+    def test_video_retention_curves_preserves_successes_before_failure_streak(self) -> None:
+        """成功済みの動画がある状態で後続が連続失敗しても raise せず、
+        取得済みの部分成功データを保持する（Claude review HIGH 指摘の経路）。"""
         reports = mock.Mock()
         backend_error = _google_http_error(500, "backendError")
-        reports.query.return_value.execute.side_effect = backend_error
+        ok_page = {
+            "columnHeaders": [
+                {"name": "elapsedVideoTimeRatio"},
+                {"name": "audienceWatchRatio"},
+            ],
+            "rows": [["0.5", 0.60]],
+        }
+        reports.query.return_value.execute.side_effect = [
+            ok_page,
+            ok_page,
+            backend_error,
+            backend_error,
+            backend_error,
+            backend_error,
+            backend_error,
+            backend_error,
+            backend_error,
+            backend_error,
+            backend_error,
+        ]
         service = mock.Mock()
         service.reports.return_value = reports
         with (
@@ -1625,14 +1644,22 @@ class YouTubeSearchTest(unittest.TestCase):
             mock.patch("googleapiclient.discovery.build", return_value=service),
             mock.patch("time.sleep"),
         ):
-            with self.assertRaises(HttpError):
-                youtube.video_retention_curves(
-                    ["a", "b", "c", "d", "e"],
-                    start_date="2026-07-01",
-                    end_date="2026-07-26",
-                )
-        # 3動画 x 3 attempts で打ち切り（5動画 x 3 = 15 ではない）
-        self.assertEqual(reports.query.call_count, 9)
+            curves, failed = youtube.video_retention_curves(
+                ["ok-1", "ok-2", "bad-1", "bad-2", "bad-3"],
+                start_date="2026-07-01",
+                end_date="2026-07-26",
+            )
+        # raise されず、成功2件は保持される
+        self.assertEqual(
+            curves,
+            {
+                "ok-1": [{"elapsed_ratio": 0.5, "watch_ratio": 0.60}],
+                "ok-2": [{"elapsed_ratio": 0.5, "watch_ratio": 0.60}],
+            },
+        )
+        self.assertEqual(sorted(failed), ["bad-1", "bad-2", "bad-3"])
+        # 2成功 + 3動画 x 3 attempts
+        self.assertEqual(reports.query.call_count, 11)
 
     def test_video_retention_curves_unexpected_exception_propagates(self) -> None:
         """ネットワーク層と確認できない例外（実装バグ等）はretryせず素通りでraiseする。"""
