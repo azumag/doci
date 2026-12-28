@@ -1337,7 +1337,12 @@ def video_retention_curves(
     # ため bounded retry を行い、それでも失敗する動画は failed_by_video へ記録
     # して他動画の取得を続ける。全動画が transient 系で失敗したときだけ従来
     # どおり全体障害として raise する（本当のサービス停止を部分欠損と誤認しない）。
-    transient_attempts = 3
+    # backendError は数分スケールで間欠的に成功するため、窓を広げる。
+    # 初回バッチの実行時刻に失敗が集中していても、100 秒弱の窓の中で
+    # 回復タイミングを拾える確率を上げる（issuetracker 437693223:
+    # 2025-08 からの upstream 障害で、retry が時折成功すると報告されている）。
+    transient_attempts = 4
+    transient_backoff = (5, 15, 40)
 
     def _query_retention(filters: str):
         return (
@@ -1414,7 +1419,7 @@ def video_retention_curves(
             except network_error_types as exc:
                 transient_error = exc
             if attempt + 1 < transient_attempts:
-                time.sleep(2**attempt)
+                time.sleep(transient_backoff[min(attempt, len(transient_backoff) - 1)])
         if data is None:
             if transient_error is None:
                 # 動画固有の失敗として記録済み。
