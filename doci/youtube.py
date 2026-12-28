@@ -1389,7 +1389,7 @@ def video_retention_curves(
     # 部分成功を保持する）を損なう。YouTube 側の障害が動画単位で部分発生する
     # 可能性を排除できないため、outage の判断は「全動画が失敗した」場合に限る。
     # 真の全体障害では動画数 x retry 分の待ち時間がかかるが、backoff は
-    # 1+2 秒/動画に bounded であり、バッチ用途では部分欠損より高くつかない。
+    # 5+15+40 秒/動画に bounded であり、バッチ用途では部分欠損より高くつかない。
 
     transient_failures = 0
     last_transient_error: BaseException | None = None

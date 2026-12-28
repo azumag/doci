@@ -1663,7 +1663,7 @@ class YouTubeSearchTest(unittest.TestCase):
             },
         )
         self.assertEqual(sorted(failed), ["bad-1", "bad-2", "bad-3"])
-        # 2成功 + 3動画 x 3 attempts
+        # 2成功 + 3動画 x 4 attempts
         self.assertEqual(reports.query.call_count, 14)
 
     def test_video_retention_curves_unexpected_exception_propagates(self) -> None:
